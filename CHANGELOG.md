@@ -1,0 +1,29 @@
+# Changelog
+
+What changed in each release of OpenStream for Windows, newest first.
+
+## 1.0.0 - 2026-12-24
+
+The first public release.
+
+### Watching
+
+- A player built on mpv: MKV, HEVC, AV1, Dolby and DTS play with nothing else to install.
+- Quality, sound language and subtitles from the player. Subtitles come from the film, from OpenSubtitles or from a
+  file.
+- Dubs and other languages from other sources, switched at the same position and remembered. Anime has its own choice.
+- Volume boost to 300%, and a setting that evens out loud and quiet parts.
+- Skip intro and credits, next episode, and a sleep timer.
+- A link that stops working is replaced at the same position.
+
+### Finding things
+
+- Home, Browse, Search, title and people pages, with trending titles, genres and similar titles.
+- Watch Later, Continue watching, History, and a Calendar of new episodes.
+- Downloads that pause and resume, and play without a connection.
+
+### Windows
+
+- A small window that stays on top, media keys, taskbar progress, drag and drop, and "Open with" for video files.
+- The window's place and the sidebar are kept from one start to the next.
+- An installer that needs no administrator rights, and a portable zip.

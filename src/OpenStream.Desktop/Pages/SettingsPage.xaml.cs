@@ -740,7 +740,7 @@ public sealed partial class SettingsPage : Page
     }
 
     private async void OnOpenGitHubClick(object sender, RoutedEventArgs args) =>
-        await Launcher.LaunchUriAsync(new Uri("https://github.com/Ivorisnoob/OpenStream"));
+        await Launcher.LaunchUriAsync(new Uri("https://github.com/Ivorisnoob/openstream-windows"));
 
     private async void OnOpenTmdbClick(object sender, RoutedEventArgs args) =>
         await Launcher.LaunchUriAsync(new Uri("https://www.themoviedb.org/"));

@@ -94,7 +94,7 @@ public sealed class TmdbClient
             Timeout = TimeSpan.FromSeconds(30),
         };
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("OpenStream/0.2 (Windows; +https://github.com/Ivorisnoob/OpenStream)");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("OpenStream/1.0 (Windows; +https://github.com/Ivorisnoob/openstream-windows)");
     }
 
     public string ApiKey => _apiKey;

@@ -8,8 +8,8 @@
   shortcut and an entry in Installed apps. The wizard lets the user change the
   folder before installing.
 
-  The TMDB key is read from -KeyFile (the Android project's local.properties by
-  default) and built into the app. It is never printed or written in this repository.
+  The TMDB key is read from -KeyFile and built into the app. By default that is
+  local.properties in this repository, or in an Android checkout beside it. It is never printed or written in this repository.
 
 .EXAMPLE
   .\scripts\build-installer.ps1
@@ -27,10 +27,6 @@ $repo = Split-Path -Parent $PSScriptRoot
 if (-not $Output) { $Output = Join-Path $repo 'artifacts' }
 
 $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue)?.Source
-if (-not $dotnet -and (Test-Path 'E:\Tools\koda\dotnet\dotnet.exe')) {
-    . 'E:\Tools\koda\env.ps1'
-    $dotnet = 'E:\Tools\koda\dotnet\dotnet.exe'
-}
 if (-not $dotnet) { throw 'dotnet not found on PATH. Install the .NET 10 SDK.' }
 
 $project = Join-Path $repo 'src\OpenStream.Desktop\OpenStream.Desktop.csproj'
@@ -38,7 +34,10 @@ $publish = Join-Path $Output "publish\$Runtime"
 $msiFolder = Join-Path $Output 'installer'
 $platform = 'x64'
 
-if (-not $KeyFile) { $KeyFile = Join-Path (Split-Path -Parent $repo) 'OpenStream\OpenStream\local.properties' }
+if (-not $KeyFile) {
+    $KeyFile = Join-Path $repo 'local.properties'
+    if (-not (Test-Path $KeyFile)) { $KeyFile = Join-Path (Split-Path -Parent $repo) 'OpenStream\OpenStream\local.properties' }
+}
 $keyLine = if (Test-Path $KeyFile) { Get-Content $KeyFile | Where-Object { $_ -match '^\s*TMDB_API_KEY\s*=' } | Select-Object -First 1 }
 $key = if ($keyLine) { ($keyLine -split '=', 2)[1].Trim().Trim('"') }
 if (-not $key) { throw "No TMDB_API_KEY in $KeyFile. A build without one cannot show any films." }
@@ -75,7 +74,7 @@ if ($LASTEXITCODE -ne 0) { throw "publish failed ($LASTEXITCODE)" }
 
 $exe = Join-Path $publish 'OpenStream.exe'
 if (-not (Test-Path $exe)) { throw "publish output is missing OpenStream.exe: $publish" }
-foreach ($needed in 'Assets\icon.ico', 'Assets\extensions.json', 'libmpv-2.dll', 'licenses.txt') {
+foreach ($needed in 'Assets\icon.ico', 'Assets\extensions.json', 'libmpv-2.dll', 'licenses.txt', 'LICENSE.txt') {
     if (-not (Test-Path (Join-Path $publish $needed))) { throw "publish output is missing ${needed}: $publish" }
 }
 
@@ -91,9 +90,6 @@ $zipJob = Start-ThreadJob {
 }
 
 $wix = (Get-Command wix -ErrorAction SilentlyContinue)?.Source
-if (-not $wix -and (Test-Path 'E:\Tools\koda\wix\wix.exe')) {
-    $wix = 'E:\Tools\koda\wix\wix.exe'
-}
 if (-not $wix) {
     throw 'WiX not found. Install WiX 5: dotnet tool install --global wix --version 5.0.2'
 }

@@ -532,7 +532,7 @@
                             <StackPanel VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="OpenStream for Windows" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock x:Name="VersionText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="Movies, series and anime. Playback by mpv; its licence and the others are in licenses.txt beside the app." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
+                                <TextBlock Text="Movies, series and anime. Free software under the GNU GPL v3. Playback by mpv; its licence and the others are in licenses.txt beside the app." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
                             </StackPanel>
                             <HyperlinkButton Grid.Column="1" Content="GitHub" Click="OnOpenGitHubClick" VerticalAlignment="Center" />
                         </Grid>
