@@ -34,6 +34,7 @@ public sealed partial class WatchPage : Page
     private bool _controlsVisible = true;
     private bool _controlsTimerRunning;
     private bool _pointerOverPlayer;
+    private bool _menuOpen;
     private bool _cursorHidden;
     private bool _small;
     private bool _tapToggled;
@@ -51,6 +52,22 @@ public sealed partial class WatchPage : Page
         Scrubber.AddHandler(PointerPressedEvent, new PointerEventHandler(OnScrubberPressed), true);
         Scrubber.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnScrubberReleased), true);
         Scrubber.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(OnScrubberCaptureLost), true);
+        foreach (var menu in new[] { CaptionsMenu, AudioMenu, SourcesMenu })
+        {
+            menu.Opening += (_, _) =>
+            {
+                _menuOpen = true;
+                SetControlsVisible(true);
+            };
+            menu.Closed += (_, _) =>
+            {
+                // Stay a moment longer, then hide as usual.
+                _menuOpen = false;
+                DisarmControlsTimer();
+                SetControlsVisible(true);
+            };
+        }
+
         _flashTimer = DispatcherQueue.CreateTimer();
         _flashTimer.Interval = TimeSpan.FromMilliseconds(900);
         _flashTimer.IsRepeating = false;
@@ -362,6 +379,12 @@ public sealed partial class WatchPage : Page
 
     private void SetControlsVisible(bool visible)
     {
+        // A menu lies outside the player, so using one looks like the mouse has left.
+        if (!visible && _menuOpen)
+        {
+            return;
+        }
+
         _controlsVisible = visible;
         Chrome.Opacity = visible ? 1 : 0;
         Chrome.IsHitTestVisible = visible;
