@@ -17,9 +17,16 @@ public sealed class WindowPlacementState
     public int Height { get; set; } = 840;
 
     public bool Maximized { get; set; }
+
+    /// <summary>The sidebar taken away completely, icons included.</summary>
+    public bool SidebarHidden { get; set; }
+
+    /// <summary>Open with its labels, or only the icons. A narrow window always shows only the
+    /// icons and does not change this.</summary>
+    public bool SidebarOpen { get; set; } = true;
 }
 
-/// <summary>Remembers where the window was, and keeps a broken rectangle off screen.</summary>
+/// <summary>Remembers where the window was and how its sidebar was left, and keeps a broken rectangle off screen.</summary>
 public static class WindowPlacement
 {
     private static readonly string FilePath = Path.Combine(DataPaths.Root, "window.json");
@@ -29,7 +36,11 @@ public static class WindowPlacement
         var state = JsonFile.Load(FilePath, () => new WindowPlacementState());
         if (state.Width < 820 || state.Height < 580 || state.Width > 6000 || state.Height > 4000)
         {
-            return new WindowPlacementState();
+            return new WindowPlacementState
+            {
+                SidebarHidden = state.SidebarHidden,
+                SidebarOpen = state.SidebarOpen,
+            };
         }
 
         return state;

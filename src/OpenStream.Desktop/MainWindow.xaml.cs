@@ -74,6 +74,7 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico"));
 
         _placement = WindowPlacement.Load();
+        _paneHidden = _placement.SidebarHidden;
         WindowPlacement.Apply(AppWindow, _placement);
         var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         WindowSizing.Apply(handle, 720, 520);
@@ -434,16 +435,20 @@ public sealed partial class MainWindow : Window
 
     private void ToggleSidebar()
     {
+        // Nothing to show or hide while the film has the whole window.
+        if (IsImmersive)
+        {
+            return;
+        }
+
         if (_paneHidden)
         {
             _paneHidden = false;
-            // No display-mode switch is involved now, so the pane can simply open again.
-            if (IsWidePane())
-            {
-                Nav.IsPaneOpen = true;
-            }
-
+            // No display-mode switch is involved now, so the pane can simply come back the way
+            // it was before it was hidden.
+            _paneInitialized = false;
             ApplyPaneState();
+            SavePlacement();
             return;
         }
 
@@ -458,6 +463,7 @@ public sealed partial class MainWindow : Window
 
         _paneHidden = true;
         ApplyPaneState();
+        SavePlacement();
     }
 
     private bool IsWidePane() => Root.ActualWidth <= 0 || Root.ActualWidth >= WidePaneBreakpoint;
@@ -499,9 +505,9 @@ public sealed partial class MainWindow : Window
         }
         else if (!_paneInitialized || wide != _wasWidePane)
         {
-            // Startup and breakpoint crossings pick the default; every other call keeps
-            // whatever the listener left the pane at.
-            Nav.IsPaneOpen = wide;
+            // Startup, showing the pane again and breakpoint crossings use the remembered
+            // choice; every other call keeps whatever the listener left the pane at.
+            Nav.IsPaneOpen = wide && _placement.SidebarOpen;
             _paneInitialized = true;
         }
 
@@ -532,9 +538,26 @@ public sealed partial class MainWindow : Window
         args.Handled = true;
     }
 
-    private void OnNavPaneOpened(NavigationView sender, object args) => UpdateSidebarButton();
+    private void OnNavPaneOpened(NavigationView sender, object args) => OnPaneSettled();
 
-    private void OnNavPaneClosed(NavigationView sender, object args) => UpdateSidebarButton();
+    private void OnNavPaneClosed(NavigationView sender, object args) => OnPaneSettled();
+
+    /// <summary>Remembers the pane for the next start, but only when it was the viewer's choice:
+    /// a narrow window, full screen and hiding the pane all close it too. These events arrive
+    /// after an animation, so the pane is read as it is now, and not between a resize and
+    /// <see cref="ApplyPaneState"/>.</summary>
+    private void OnPaneSettled()
+    {
+        UpdateSidebarButton();
+        if (_closing || IsImmersive || _paneHidden || !IsWidePane() || !_wasWidePane ||
+            _placement.SidebarOpen == Nav.IsPaneOpen)
+        {
+            return;
+        }
+
+        _placement.SidebarOpen = Nav.IsPaneOpen;
+        SavePlacement();
+    }
 
     private void OnHomeInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
@@ -1125,6 +1148,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _placement.SidebarHidden = _paneHidden;
         WindowPlacement.Save(AppWindow, _placement);
     }
 
