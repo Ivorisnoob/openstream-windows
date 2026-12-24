@@ -4,7 +4,7 @@ using OpenStream.Core.Models;
 namespace OpenStream.Core.Services;
 
 /// <summary>What the player wants from a search.</summary>
-public sealed record StreamWish(int CapHeight, string? AudioLanguage, int? ExactHeight = null);
+public sealed record StreamWish(int CapHeight, string? AudioLanguage, int? ExactHeight = null, bool OnlyThisAudio = false, string? First = null);
 
 /// <summary>
 /// Keeps one search per film or episode, started as early as possible: when a title page opens,
@@ -78,6 +78,9 @@ public sealed class StreamSearch
 {
     /// <summary>Once one source has answered, how long a better one may still turn up.</summary>
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long the preferred source may take, counted from the start of the search.</summary>
+    private static readonly TimeSpan FirstSourceLimit = TimeSpan.FromSeconds(8);
     private const int ChecksAtOnce = 4;
 
     private readonly StreamFinder.Check _check;
@@ -132,7 +135,17 @@ public sealed class StreamSearch
         CancellationToken cancellation)
     {
         await _firstAnswer.Task.WaitAsync(cancellation);
-        if (!_finished.IsCompleted)
+        while (wish.First is { } first && !_finished.IsCompleted &&
+               _found.Waiting.Contains(first) && DateTimeOffset.UtcNow - _started < FirstSourceLimit)
+        {
+            await Task.WhenAny(_finished, NextChangeAsync(cancellation));
+            cancellation.ThrowIfCancellationRequested();
+        }
+
+        // Nothing beats the preferred source, so there is no reason to wait for the others.
+        var settled = wish.First is not null && _found.Sources.Any(source =>
+            source.ProviderId == wish.First && (wish.CapHeight <= 0 || source.Height <= wish.CapHeight));
+        if (!_finished.IsCompleted && !settled)
         {
             await Task.WhenAny(_finished, Task.Delay(Grace, cancellation));
             cancellation.ThrowIfCancellationRequested();
@@ -164,7 +177,12 @@ public sealed class StreamSearch
         bool complete,
         CancellationToken cancellation)
     {
-        IEnumerable<StreamSource> ranked = _found.Ranked(wish.CapHeight, wish.AudioLanguage);
+        IEnumerable<StreamSource> ranked = _found.Ranked(wish.CapHeight, wish.AudioLanguage, wish.First);
+        if (wish.OnlyThisAudio)
+        {
+            ranked = ranked.Where(source => source.Speaks(wish.AudioLanguage));
+        }
+
         if (wish.ExactHeight is { } exact)
         {
             ranked = ranked.OrderBy(source => source.Height == exact ? 0 : 1);

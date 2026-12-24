@@ -65,6 +65,8 @@
         </Border>
 
         <ScrollViewer x:Name="SettingsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+            <!-- A centred child of the scroll area itself ends up off to the side once there is room to spare. -->
+            <Grid>
             <StackPanel x:Name="SettingsRoot" MaxWidth="860" HorizontalAlignment="Stretch" Margin="32,24,32,48">
                 <TextBlock Text="Settings" Style="{ThemeResource TitleTextBlockStyle}" Margin="0,0,0,16" />
 
@@ -317,6 +319,23 @@
                                 <ComboBoxItem Content="Turkish" Tag="Turkish" />
                             </ComboBox>
                         </Grid>
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Sound language for anime" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Choose Japanese for the original with subtitles, or English for the dub." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="AnimeAudioBox" Grid.Column="1" MinWidth="170" VerticalAlignment="Center" SelectionChanged="OnAnimeAudioChanged" AutomationProperties.Name="Sound language for anime">
+                                <ComboBoxItem Content="Same as above" Tag="" />
+                                <ComboBoxItem Content="Japanese" Tag="Japanese" />
+                                <ComboBoxItem Content="English" Tag="English" />
+                                <ComboBoxItem Content="Hindi" Tag="Hindi" />
+                            </ComboBox>
+                        </Grid>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -532,6 +551,7 @@
                 </Border>
             </StackPanel>
             </StackPanel>
+            </Grid>
         </ScrollViewer>
     </Grid>
 </Page>

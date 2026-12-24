@@ -61,9 +61,10 @@ public sealed record StreamSource
     /// <summary>The language the source itself advertises (usually only known for one lane).</summary>
     public string? AudioLanguage { get; init; }
 
-    /// <summary>Every audio rendition the HLS master advertises, in playlist order. Empty when
-    /// the stream has a single muxed track or the master could not be read.</summary>
+    /// <summary>Every language the source says it has sound in. Empty when it does not say.</summary>
     public IReadOnlyList<string> AudioLanguages { get; init; } = [];
+
+    public bool Speaks(string? language) => AudioLanguages.Any(item => Services.Languages.Same(item, language));
 
     public bool IsHls { get; init; }
 
@@ -82,34 +83,37 @@ public sealed record StreamResolution
 
     public IReadOnlyList<StreamFailure> Failures { get; init; } = [];
 
+    /// <summary>The sources that have not answered yet.</summary>
+    public IReadOnlyList<string> Waiting { get; init; } = [];
+
+    /// <summary>The source to use first. HdHub's files hold every language in one file, so the
+    /// sound can be switched without loading anything. For anime, Anikoto starts much sooner and
+    /// has the original and the dub.</summary>
+    public static string FirstFor(bool? isAnime) => isAnime == true ? "anikoto" : "hdhub";
+
     public bool HasSources => Sources.Count > 0;
 
     /// <summary>Every source in the order the player should try them. Sources at or under the
-    /// quality cap come first; among those, one that has the preferred audio language beats a
-    /// taller picture. Sources over the cap stay at the end, shortest first, as a last resort.</summary>
-    public IReadOnlyList<StreamSource> Ranked(int capHeight, string? preferredAudioLanguage = null)
+    /// quality cap come first; among those, one in the wrong language goes last, then the source
+    /// named by <paramref name="first"/> wins, then the preferred language, then the taller picture. Sources over the cap stay at the end, shortest first, as a last resort.</summary>
+    public IReadOnlyList<StreamSource> Ranked(int capHeight, string? preferredAudioLanguage = null, string? first = null)
     {
         var preferred = preferredAudioLanguage?.Trim() ?? "";
         bool Fits(StreamSource source) => capHeight <= 0 || source.Height <= capHeight;
 
         return Sources
             .OrderByDescending(Fits)
-            .ThenByDescending(source => MatchesAudioLanguage(source, preferred))
+            .ThenByDescending(source => AudioRank(source, preferred) > 0)
+            .ThenByDescending(source => first is not null && source.ProviderId.Equals(first, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(source => AudioRank(source, preferred))
             .ThenByDescending(source => Fits(source) ? source.Height : -source.Height)
             .ToArray();
     }
 
-    private static bool MatchesAudioLanguage(StreamSource source, string preferred)
-    {
-        if (string.IsNullOrWhiteSpace(preferred))
-        {
-            return false;
-        }
-
-        return source.AudioLanguages.Any(language =>
-            language.Contains(preferred, StringComparison.OrdinalIgnoreCase) ||
-            preferred.Contains(language, StringComparison.OrdinalIgnoreCase));
-    }
+    /// <summary>The wanted language, then a source that does not say, then one known to be in
+    /// another language.</summary>
+    private static int AudioRank(StreamSource source, string preferred) =>
+        preferred.Length == 0 || source.AudioLanguages.Count == 0 ? 1 : source.Speaks(preferred) ? 2 : 0;
 }
 
 public static partial class StreamQuality

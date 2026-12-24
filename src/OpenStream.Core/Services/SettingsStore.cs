@@ -94,7 +94,9 @@ public sealed class SettingsStore
             > 2160 => 2160,
             _ => settings.StreamQualityCap,
         };
-        settings.Volume = Math.Clamp(settings.Volume, 0, 150);
+        settings.Volume = Math.Clamp(settings.Volume, 0, 100);
+        settings.VolumeBoost = Math.Clamp(settings.VolumeBoost, 100, 300);
+        settings.AnimeAudioLanguage = settings.AnimeAudioLanguage?.Trim() ?? "";
         settings.MetadataCacheHours = Math.Clamp(settings.MetadataCacheHours, 0, 168);
         settings.DisabledSources ??= [];
         settings.EnabledSources ??= [];

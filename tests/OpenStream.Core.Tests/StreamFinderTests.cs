@@ -10,6 +10,51 @@ public sealed class StreamFinderTests
     private static readonly HashSet<string> Nothing = [];
 
     [Fact]
+    public void TheFirstSourceBeatsATallerPictureButNotTheWrongLanguage()
+    {
+        var other = Source("other", 1080) with { AudioLanguages = ["English"] };
+        var hub = Source("hub", 720) with { ProviderId = "hdhub", AudioLanguages = ["Hindi", "English"] };
+        var hindi = hub with { Id = "hindi", AudioLanguages = ["Hindi"] };
+
+        Assert.Equal("hub", new StreamResolution { Sources = [other, hub] }.Ranked(1080, "English", "hdhub")[0].Id);
+        Assert.Equal("other", new StreamResolution { Sources = [hindi, other] }.Ranked(1080, "English", "hdhub")[0].Id);
+    }
+
+    [Fact]
+    public async Task ThePreferredSourceIsWaitedForAndWins()
+    {
+        var hub = Source("hub", 720) with { ProviderId = "hdhub", AudioLanguages = ["Hindi", "English"] };
+        var finder = new StreamFinder(
+            async (_, _, progress) =>
+            {
+                progress!(new StreamResolution { Sources = [Source("quick", 1080)], Waiting = ["hdhub"] });
+                await Task.Delay(300);
+                return new StreamResolution { Sources = [Source("quick", 1080), hub] };
+            },
+            (_, _) => Task.FromResult(StreamHealth.Playable));
+
+        Assert.Equal("hub", (await finder.Get(Film).NextAsync(Wish with { First = "hdhub", AudioLanguage = "English" }, Nothing, default))!.Id);
+    }
+
+    [Fact]
+    public async Task AskingForALanguageNeverGivesAnother()
+    {
+        var hindi = Source("hindi", 720) with { AudioLanguages = ["Hindi"] };
+        var search = Finder([Source("english", 1080) with { AudioLanguages = ["English"] }, Source("unsaid", 1080), hindi]).Get(Film);
+
+        Assert.Equal("hindi", (await search.NextAsync(Wish with { AudioLanguage = "Hindi", OnlyThisAudio = true }, Nothing, default))!.Id);
+        Assert.Null(await search.NextAsync(Wish with { AudioLanguage = "French", OnlyThisAudio = true }, Nothing, default));
+    }
+
+    [Theory]
+    [InlineData("The Godfather (1972) 1080p [Hindi AMZN DDP 2.0 + English DDP 5.1]", "The Godfather", "Hindi,English")]
+    [InlineData("The.Italian.Job.2003.1080p.English.x264", "The Italian Job", "English")]
+    [InlineData("Film 1080p Hindi English Subs", "Film", "Hindi")]
+    [InlineData("Film 1080p WEB-DL", "Film", "")]
+    public void LanguagesAreReadFromFileNames(string name, string title, string expected) =>
+        Assert.Equal(expected, string.Join(',', Languages.Mentioned(name, title)));
+
+    [Fact]
     public async Task ADeadBestLinkIsSkippedWithoutAnyoneNoticing()
     {
         var finder = Finder([Source("page", 1080), Source("video", 720)], dead: ["page"]);

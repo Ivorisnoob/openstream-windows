@@ -1,7 +1,9 @@
+using System.Text.RegularExpressions;
+
 namespace OpenStream.Core.Services;
 
 /// <summary>Language names as Settings shows them, and the codes files and services use.</summary>
-public static class Languages
+public static partial class Languages
 {
     // Name, ISO 639-1, ISO 639-2 codes with the one OpenSubtitles uses first.
     private static readonly (string Name, string Two, string[] Three)[] Known =
@@ -40,6 +42,26 @@ public static class Languages
         }
 
         return text;
+    }
+
+    [GeneratedRegex(@"(?<![\p{L}])(\p{L}{4,})(?![\p{L}])(?!\s*-?\s*e?sub)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Word();
+
+    /// <summary>The languages a file name says it has sound in, as in "[Hindi DDP 2.0 + English 5.1]".
+    /// The film's own title is left out, or The Italian Job would always be in Italian.</summary>
+    public static IReadOnlyList<string> Mentioned(string text, string title)
+    {
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            text = text.Replace(title, " ", StringComparison.OrdinalIgnoreCase)
+                .Replace(title.Replace(' ', '.'), " ", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return Word().Matches(text)
+            .Select(match => Known.FirstOrDefault(item => item.Name.Equals(match.Value, StringComparison.OrdinalIgnoreCase)).Name)
+            .OfType<string>()
+            .Distinct()
+            .ToArray();
     }
 
     public static bool Same(string? left, string? right) =>

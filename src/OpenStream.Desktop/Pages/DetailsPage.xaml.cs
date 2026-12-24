@@ -239,7 +239,7 @@ public sealed partial class DetailsPage : Page
         if (_active && _details?.AirDate is { } released && released <= DateOnly.FromDateTime(DateTime.Today) &&
             NextRequest() is { } request && App.Playback.FindDownload(request.Key) is null)
         {
-            await App.Finder.WarmAsync(request.Identity, App.Playback.Wish);
+            await App.Finder.WarmAsync(request.Identity, App.Playback.WishFor(request.IsAnime));
         }
     }
 

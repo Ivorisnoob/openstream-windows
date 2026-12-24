@@ -117,7 +117,8 @@ public sealed class PlaybackService : IDisposable
             ["audio-file-auto"] = "no",
             ["audio-client-name"] = "OpenStream",
             ["audio-fallback-to-null"] = "yes",
-            ["volume-max"] = "150",
+            ["volume-max"] = "100",
+            ["af"] = SoundFilter(current.VolumeBoost, night: false),
             ["volume"] = Number(Volume),
             ["mute"] = IsMuted ? "yes" : "no",
             ["cache"] = "yes",
@@ -238,7 +239,14 @@ public sealed class PlaybackService : IDisposable
 
     // Starting ------------------------------------------------------------
 
-    public StreamWish Wish => new(_settings.Current.StreamQualityCap, _settings.Current.PreferredAudioLanguage, _exactHeight);
+    public StreamWish Wish => WishFor(Current?.IsAnime) with { ExactHeight = _exactHeight };
+
+    /// <summary>What Play would ask for, for a title that is not playing yet.</summary>
+    public StreamWish WishFor(bool? isAnime)
+    {
+        var settings = _settings.Current;
+        return new StreamWish(settings.StreamQualityCap, settings.AudioFor(isAnime), First: StreamResolution.FirstFor(isAnime));
+    }
 
     public async Task PlayAsync(PlaybackRequest request, bool restart = false)
     {
@@ -426,7 +434,7 @@ public sealed class PlaybackService : IDisposable
 
         // Subtitles lying next to a file on this PC come along with it.
         _player.Set("sub-auto", Current?.LocalFilePath is null ? "no" : "exact");
-        _player.Set("alang", Languages.MpvList(settings.PreferredAudioLanguage));
+        _player.Set("alang", Languages.MpvList(settings.AudioFor(Current?.IsAnime)));
         _player.Set("aid", "auto");
         _player.Set("sid", "no");
         _player.Set("pause", "no");
@@ -661,7 +669,7 @@ public sealed class PlaybackService : IDisposable
 
     public void SetVolume(double value)
     {
-        Volume = Math.Clamp(value, 0, 150);
+        Volume = Math.Clamp(value, 0, 100);
         IsMuted = false;
         _player.Set("volume", Number(Volume));
         _player.Set("mute", "no");
@@ -687,7 +695,35 @@ public sealed class PlaybackService : IDisposable
     public void SetNightMode(bool on)
     {
         NightMode = on;
-        _player.Set("af", on ? "lavfi=[dynaudnorm=f=250:g=15:p=0.7]" : "");
+        _player.Set("af", SoundFilter(VolumeBoost, on));
+    }
+
+    public int VolumeBoost => _settings.Current.VolumeBoost;
+
+    public void SetVolumeBoost(int percent)
+    {
+        _settings.Update(settings => settings.VolumeBoost = percent);
+        _player.Set("af", SoundFilter(percent, NightMode));
+    }
+
+    /// <summary>The same steps as on Android: 200% is 6 dB and 300% is 10 dB. The limiter holds
+    /// the loud parts back, so a boosted film does not crackle.</summary>
+    private static string SoundFilter(int boost, bool night)
+    {
+        var filters = new List<string>();
+        if (night)
+        {
+            filters.Add("dynaudnorm=f=250:g=15:p=0.7");
+        }
+
+        if (boost > 100)
+        {
+            var decibels = boost <= 200 ? (boost - 100) * 0.06 : 6 + (boost - 200) * 0.04;
+            filters.Add($"volume={Number(decibels)}dB");
+            filters.Add("alimiter=limit=0.95:level=0");
+        }
+
+        return filters.Count == 0 ? "" : $"lavfi=[{string.Join(',', filters)}]";
     }
 
     public void SetFillScreen(bool on)
@@ -745,7 +781,49 @@ public sealed class PlaybackService : IDisposable
     /// <summary>The same film from somewhere else, for wrong audio or a bad copy.</summary>
     public Task TryAnotherVersionAsync() => SwitchAsync();
 
-    private async Task SwitchAsync()
+    /// <summary>Languages other sources have and the one playing does not. Dubs are usually a
+    /// separate copy and not a track in the same file.</summary>
+    public IReadOnlyList<string> OtherAudio
+    {
+        get
+        {
+            var here = _tracks.Where(track => track.Type == "audio").Select(track => track.Language)
+                .Append(CurrentSource?.AudioLanguage).ToArray();
+            return _search?.Found.Sources
+                .Where(source => !_probe.IsKnownDead(source))
+                .SelectMany(source => source.AudioLanguages)
+                .Select(language => Languages.Name(language)!)
+                .Distinct()
+                .Where(language => !here.Any(spoken => Languages.Same(spoken, language)))
+                .Order()
+                .ToArray() ?? [];
+        }
+    }
+
+    /// <summary>The same film at the same moment, in another language.</summary>
+    public Task SwitchAudioAsync(string language) => SwitchAsync(language);
+
+    // Remembered for the next title, as on Android. Anime keeps its own choice.
+    private void RememberAudio(string? language)
+    {
+        if (Languages.Name(language) is { } name && Languages.OpenSubtitlesId(name) is not null)
+        {
+            var anime = Current?.IsAnime == true;
+            _settings.Update(settings =>
+            {
+                if (anime)
+                {
+                    settings.AnimeAudioLanguage = name;
+                }
+                else
+                {
+                    settings.PreferredAudioLanguage = name;
+                }
+            });
+        }
+    }
+
+    private async Task SwitchAsync(string? language = null)
     {
         if (Current is null || _search is null)
         {
@@ -757,10 +835,15 @@ public sealed class PlaybackService : IDisposable
         var cancellation = _session.Token;
         try
         {
-            var next = await _search.NextAsync(Wish, _tried, cancellation);
+            var next = language is null
+                ? await _search.NextAsync(Wish, _tried, cancellation)
+                : await _search.NextAsync(
+                    Wish with { AudioLanguage = language, ExactHeight = null, OnlyThisAudio = true }, new HashSet<string>(), cancellation);
             if (next is null)
             {
-                App.Shell?.Note("This is the only version available right now.");
+                App.Shell?.Note(language is null
+                    ? "This is the only version available right now."
+                    : $"{language} isn't available right now. The current version keeps playing.");
                 return;
             }
 
@@ -769,6 +852,12 @@ public sealed class PlaybackService : IDisposable
                 _retries = 0;
                 var address = await AddressAsync(next, cancellation);
                 cancellation.ThrowIfCancellationRequested();
+                if (language is not null)
+                {
+                    _exactHeight = null;
+                    RememberAudio(language);
+                }
+
                 // The film kept playing while the other version was looked for.
                 Load(next, Math.Max(position, _position), address);
             }
@@ -794,7 +883,11 @@ public sealed class PlaybackService : IDisposable
             track.Selected))
         .ToArray();
 
-    public void SelectAudio(string id) => _player.Set("aid", id);
+    public void SelectAudio(string id)
+    {
+        _player.Set("aid", id);
+        RememberAudio(AudioTracks.FirstOrDefault(track => track.Id == id)?.Language);
+    }
 
     public IReadOnlyList<TrackChoice> Subtitles
     {
@@ -935,7 +1028,8 @@ public sealed class PlaybackService : IDisposable
                          ?? CurrentSource?.AudioLanguage;
             var foreign = !string.IsNullOrWhiteSpace(spoken) && spoken != "und" &&
                           !string.IsNullOrWhiteSpace(settings.PreferredAudioLanguage) &&
-                          !Languages.Same(spoken, settings.PreferredAudioLanguage);
+                          !Languages.Same(spoken, settings.PreferredAudioLanguage) &&
+                          !Languages.Same(spoken, wanted);
             if (url != _loadingUrl || (!settings.SubtitlesOn && !foreign && !_subtitleChosen))
             {
                 return;
@@ -1295,7 +1389,7 @@ public sealed class PlaybackService : IDisposable
             FindDownload(request.ForEpisode(next).Key) is null)
         {
             _nextWarmed = true;
-            _ = _finder.WarmAsync(request.ForEpisode(next).Identity, Wish);
+            _ = _finder.WarmAsync(request.ForEpisode(next).Identity, WishFor(request.IsAnime));
         }
     }
 

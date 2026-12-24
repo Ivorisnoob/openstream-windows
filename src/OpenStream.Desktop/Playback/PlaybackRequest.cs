@@ -81,7 +81,7 @@ public sealed class PlaybackRequest
         BackdropPath = BackdropPath ?? details.BackdropPath,
         Overview = Overview ?? season?.Episodes.FirstOrDefault(item => item.EpisodeNumber == Episode)?.Overview ?? details.Overview,
         ImdbId = ImdbId ?? details.ImdbId,
-        IsAnime = IsAnime ?? IsAnimation(details),
+        IsAnime = IsAnime ?? IsAnimeTitle(details),
         Year = Year ?? details.Year,
         RuntimeMinutes = RuntimeMinutes ?? details.RuntimeMinutes,
         StartSeconds = StartSeconds,
@@ -191,7 +191,7 @@ public sealed class PlaybackRequest
         BackdropPath = details.BackdropPath,
         Overview = details.Overview,
         ImdbId = details.ImdbId,
-        IsAnime = IsAnimation(details),
+        IsAnime = IsAnimeTitle(details),
         Year = details.Year,
         RuntimeMinutes = details.RuntimeMinutes,
         StartSeconds = startSeconds,
@@ -214,14 +214,17 @@ public sealed class PlaybackRequest
         BackdropPath = episode.StillPath ?? details.BackdropPath,
         Overview = episode.Overview ?? details.Overview,
         ImdbId = details.ImdbId,
-        IsAnime = IsAnimation(details),
+        IsAnime = IsAnimeTitle(details),
         Year = details.Year,
         RuntimeMinutes = episode.RuntimeMinutes ?? details.RuntimeMinutes,
         StartSeconds = startSeconds,
         Episodes = run,
     };
 
-    private static bool IsAnimation(MediaDetails details) =>
+    /// <summary>Animation from Japan, China or Korea. A cartoon from anywhere else is an ordinary
+    /// film to the sources.</summary>
+    private static bool IsAnimeTitle(MediaDetails details) =>
+        (details.OriginalLanguage is null or "ja" or "zh" or "cn" or "ko") &&
         details.Genres.Any(genre => genre.Id == 16 ||
                                     genre.Name.Contains("animation", StringComparison.OrdinalIgnoreCase));
 

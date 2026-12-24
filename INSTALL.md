@@ -3,17 +3,17 @@
 The Windows build is distributed as an **MSI** installer for Windows 11 x64, with a portable
 zip as a fallback.
 
-- Version: `0.2.0`
+- Version: `0.2.1`
 - Platform: Windows 11 (x64); ARM64 is not built yet
-- Installer: `artifacts/installer/OpenStream-0.2.0-win-x64.msi`
-- Portable: `artifacts/OpenStream-0.2.0-win-x64-portable.zip`
-- Checksum: `OpenStream-0.2.0-win-x64.msi.sha256`
+- Installer: `artifacts/installer/OpenStream-0.2.1-win-x64.msi`
+- Portable: `artifacts/OpenStream-0.2.1-win-x64-portable.zip`
+- Checksum: `OpenStream-0.2.1-win-x64.msi.sha256`
 
 The installer is **per-user** and does not ask for administrator rights.
 
 ## Install
 
-1. Download `OpenStream-0.2.0-win-x64.msi`.
+1. Download `OpenStream-0.2.1-win-x64.msi`.
 2. Double-click it.
 3. If SmartScreen says the publisher is unknown, choose **More info → Run anyway**. This build
    is not signed with a certificate; the warning is expected. An unsigned MSI still installs
@@ -54,7 +54,7 @@ The Start Menu folder and desktop shortcut are removed with the app.
 
 If the MSI is blocked or you do not want an installed app:
 
-1. Download `OpenStream-0.2.0-win-x64-portable.zip`.
+1. Download `OpenStream-0.2.1-win-x64-portable.zip`.
 2. Extract it anywhere you can write, for example `D:\Apps\OpenStream`.
 3. Run `OpenStream.exe`.
 
@@ -63,8 +63,8 @@ There is no Start Menu entry and no uninstall entry; delete the folder to remove
 ## Verify the download
 
 ```powershell
-Get-FileHash .\OpenStream-0.2.0-win-x64.msi -Algorithm SHA256
-Get-Content .\OpenStream-0.2.0-win-x64.msi.sha256
+Get-FileHash .\OpenStream-0.2.1-win-x64.msi -Algorithm SHA256
+Get-Content .\OpenStream-0.2.1-win-x64.msi.sha256
 ```
 
 The hashes should match.
@@ -92,7 +92,7 @@ Build the installer:
 It publishes the self-contained app, packages the portable zip, and builds:
 
 ```text
-artifacts\installer\OpenStream-0.2.0-win-x64.msi
-artifacts\installer\OpenStream-0.2.0-win-x64.msi.sha256
-artifacts\OpenStream-0.2.0-win-x64-portable.zip
+artifacts\installer\OpenStream-0.2.1-win-x64.msi
+artifacts\installer\OpenStream-0.2.1-win-x64.msi.sha256
+artifacts\OpenStream-0.2.1-win-x64-portable.zip
 ```

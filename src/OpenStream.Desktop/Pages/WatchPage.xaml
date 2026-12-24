@@ -211,7 +211,7 @@
                                             <MenuFlyout x:Name="CaptionsMenu" Opening="OnCaptionsMenuOpening" Placement="TopEdgeAlignedRight" />
                                         </Button.Flyout>
                                     </Button>
-                                    <Button x:Name="AudioButton" Width="36" Height="36" Padding="0" Background="Transparent" BorderThickness="0" Foreground="White" ToolTipService.ToolTip="Sound language" AutomationProperties.Name="Sound language">
+                                    <Button x:Name="AudioButton" Width="36" Height="36" Padding="0" Background="Transparent" BorderThickness="0" Foreground="White" ToolTipService.ToolTip="Sound" AutomationProperties.Name="Sound">
                                         <FontIcon Glyph="&#xE8D6;" FontSize="16" />
                                         <Button.Flyout>
                                             <MenuFlyout x:Name="AudioMenu" Opening="OnAudioMenuOpening" Placement="TopEdgeAlignedRight" />

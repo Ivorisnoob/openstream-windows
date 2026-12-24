@@ -120,6 +120,7 @@ public sealed class StremioProvider : IStreamProvider
                     Url = direct,
                     Height = height,
                     QualityLabel = height > 0 ? StreamQuality.Label(height) : "Auto",
+                    AudioLanguages = Languages.Mentioned(hint, identity.Title),
                     IsHls = isHls,
                     IsDownloadable = !isHls,
                     Headers = streamHeaders,

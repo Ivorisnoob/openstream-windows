@@ -193,6 +193,7 @@ public sealed partial class SettingsPage : Page
         SelectByTag(QualityBox, settings.StreamQualityCap.ToString());
         SelectByTag(SubtitleBox, settings.PreferredSubtitleLanguage);
         SelectByTag(AudioLanguageBox, settings.PreferredAudioLanguage);
+        SelectByTag(AnimeAudioBox, settings.AnimeAudioLanguage);
 
         AutoplaySwitch.IsOn = settings.AutoplayNext;
         SkipSwitch.IsOn = settings.ShowSkipButton;
@@ -307,6 +308,14 @@ public sealed partial class SettingsPage : Page
 
         var tag = SelectedTag(SubtitleBox) ?? "English";
         App.Settings.Update(settings => settings.PreferredSubtitleLanguage = tag);
+    }
+
+    private void OnAnimeAudioChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!_loading)
+        {
+            App.Settings.Update(settings => settings.AnimeAudioLanguage = SelectedTag(AnimeAudioBox) ?? "");
+        }
     }
 
     private void OnAudioLanguageChanged(object sender, SelectionChangedEventArgs args)

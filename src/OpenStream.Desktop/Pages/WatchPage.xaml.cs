@@ -308,7 +308,7 @@ public sealed partial class WatchPage : Page
         MuteIcon.Glyph = playback.IsMuted || playback.Volume <= 0 ? "\uE74F" : "\uE767";
 
         NextButton.Visibility = playback.Current?.NextEpisode is not null && !_small ? Visibility.Visible : Visibility.Collapsed;
-        AudioButton.Visibility = playback.AudioTracks.Count > 1 && !_small ? Visibility.Visible : Visibility.Collapsed;
+        AudioButton.Visibility = _small ? Visibility.Collapsed : Visibility.Visible;
 
         if (playback.Error is { Length: > 0 } error)
         {
@@ -660,11 +660,48 @@ public sealed partial class WatchPage : Page
 
     private void OnAudioMenuOpening(object sender, object args)
     {
+        var playback = App.Playback;
         AudioMenu.Items.Clear();
-        foreach (var track in App.Playback.AudioTracks)
+        var tracks = playback.AudioTracks;
+        foreach (var track in tracks)
         {
-            AudioMenu.Items.Add(Choice(track.Label, track.Selected, () => App.Playback.SelectAudio(track.Id)));
+            // A copy with one unnamed track often still says its language.
+            var label = tracks.Count == 1 && track.Language is null && playback.CurrentSource?.AudioLanguage is { } known
+                ? known
+                : track.Label;
+            AudioMenu.Items.Add(Choice(label, track.Selected, () => playback.SelectAudio(track.Id)));
         }
+
+        foreach (var language in playback.OtherAudio)
+        {
+            var kind = _request?.IsAnime != true ? "" : language == "Japanese" ? " (original)" : " (dub)";
+            AudioMenu.Items.Add(Choice(language + kind, false, () =>
+            {
+                Flash($"Switching to {language}");
+                _ = playback.SwitchAudioAsync(language);
+            }));
+        }
+
+        if (AudioMenu.Items.Count > 0)
+        {
+            AudioMenu.Items.Add(new MenuFlyoutSeparator());
+        }
+
+        var boost = new MenuFlyoutSubItem
+        {
+            Text = playback.VolumeBoost > 100 ? $"Volume boost ({playback.VolumeBoost}%)" : "Volume boost",
+        };
+        foreach (var percent in new[] { 100, 125, 150, 200, 250, 300 })
+        {
+            boost.Items.Add(Choice(percent == 100 ? "Off" : $"{percent}%", playback.VolumeBoost == percent, () =>
+            {
+                playback.SetVolumeBoost(percent);
+                Flash(percent == 100 ? "Volume boost off" : $"Volume boost {percent}%");
+            }));
+        }
+
+        AudioMenu.Items.Add(boost);
+        AudioMenu.Items.Add(Choice("Even out loud and quiet parts", playback.NightMode, () => playback.SetNightMode(!playback.NightMode)));
     }
 
     private void OnSourcesMenuOpening(object sender, object args)
@@ -716,7 +753,6 @@ public sealed partial class WatchPage : Page
 
         SourcesMenu.Items.Add(new MenuFlyoutSeparator());
         SourcesMenu.Items.Add(Choice("Fill the screen", playback.FillScreen, () => playback.SetFillScreen(!playback.FillScreen)));
-        SourcesMenu.Items.Add(Choice("Quiet nights (even out loud sounds)", playback.NightMode, () => playback.SetNightMode(!playback.NightMode)));
         if (playback.HasPicture)
         {
             SourcesMenu.Items.Add(Choice("Save this picture", false, () =>

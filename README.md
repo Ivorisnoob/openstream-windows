@@ -12,7 +12,7 @@ decoration, and loading, empty and error states in the shape of the page they re
 See **[INSTALL.md](INSTALL.md)** for the installer steps, where the app is installed,
 uninstalling and the portable option.
 
-In short: download `artifacts/installer/OpenStream-0.2.0-win-x64.msi`, double-click
+In short: download `artifacts/installer/OpenStream-0.2.1-win-x64.msi`, double-click
 it, and choose an install folder (default `%LOCALAPPDATA%\Programs\OpenStream`, no
 administrator rights). The portable zip is also built.
 
@@ -20,7 +20,8 @@ administrator rights). The portable zip is also built.
 
 - **Home**, **Browse**, **Search**, title pages, **Watch Later**, **Calendar**, **History** and **Downloads**.
 - **Player** built on libmpv, so MKV, HEVC, AV1, Dolby and DTS need nothing installed. Quality, sound language,
-  subtitles (from the film, online or a file), skip intro and credits, next episode, sleep timer.
+  subtitles (from the film, online or a file), dubs from other sources, volume boost to 300%, skip intro and credits,
+  next episode, sleep timer.
 - **Quiet by design**: the stream is looked for while a title page is being read, links are checked before use, and a
   dead one is replaced at the same position without a message.
 - **Windows features**: a small window that stays on top, media keys, taskbar progress, drag and drop, and
@@ -56,8 +57,8 @@ Build the installer (and portable zip):
 It publishes the self-contained app and writes:
 
 ```text
-artifacts\installer\OpenStream-0.2.0-win-x64.msi
-artifacts\OpenStream-0.2.0-win-x64-portable.zip
+artifacts\installer\OpenStream-0.2.1-win-x64.msi
+artifacts\OpenStream-0.2.1-win-x64-portable.zip
 ```
 
 The MSI is per-user: no administrator prompt, default install folder
@@ -77,6 +78,9 @@ into the app. It is never written in this repository. Like the one in the Androi
 `Assets/extensions.json` is the catalog. `StreamResolver` asks the enabled sources, `LinkProbe` checks that a link is
 really a video, and `StreamFinder` runs one shared search per title and hands out the next best link when one fails.
 `RemoteFile` reads plain files for the player: start and index together, and on again after a dropped connection.
+
+HdHub is used first for films and series, and Anikoto for anime (`StreamResolution.FirstFor`). The languages a file has are
+read from its name (`Languages.Mentioned`).
 
 Stremio add-ons can be added in **Settings > Advanced**.
 
@@ -128,6 +132,7 @@ core services own the network and the files, and playback lives in one service.
 
 - Not here yet from Android: the web players (Jett, Sova, Phoenix, Astra, Iso, Waylay), the anime engines Re:Anime,
   AnimeGG and AniPM, profiles, custom lists, casting, translations, statistics and new-episode notifications.
+- Android's smooth motion, Anime4K looks, custom shaders and picture sliders are not here yet either.
 - Adaptive (HLS) streams play but cannot be downloaded.
 - The MSI is unsigned, so SmartScreen may warn on first run.
 

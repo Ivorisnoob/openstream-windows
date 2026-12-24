@@ -36,7 +36,17 @@ public sealed class AppSettings
     /// means keep whatever the stream selects.</summary>
     public string PreferredAudioLanguage { get; set; } = "English";
 
+    /// <summary>The same for anime, where many people want the original even though they watch
+    /// everything else in their own language. Empty follows the choice above.</summary>
+    public string AnimeAudioLanguage { get; set; } = "";
+
+    public string AudioFor(bool? isAnime) =>
+        isAnime == true && AnimeAudioLanguage.Length > 0 ? AnimeAudioLanguage : PreferredAudioLanguage;
+
     public double Volume { get; set; } = 100;
+
+    /// <summary>Extra loudness for quiet films, 100 to 300 percent.</summary>
+    public int VolumeBoost { get; set; } = 100;
 
     public bool Muted { get; set; }
 
@@ -76,7 +86,9 @@ public sealed class AppSettings
         StreamQualityCap = StreamQualityCap,
         PreferredSubtitleLanguage = PreferredSubtitleLanguage,
         PreferredAudioLanguage = PreferredAudioLanguage,
+        AnimeAudioLanguage = AnimeAudioLanguage,
         Volume = Volume,
+        VolumeBoost = VolumeBoost,
         Muted = Muted,
         MetadataCacheHours = MetadataCacheHours,
         DisabledSources = [.. DisabledSources],

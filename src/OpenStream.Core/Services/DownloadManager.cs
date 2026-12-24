@@ -236,7 +236,7 @@ public sealed class DownloadManager : IDisposable
     {
         var resolution = await _resolver.ResolveAsync(identity, cancellation);
         var settings = _settings.Current;
-        var files = resolution.Ranked(settings.StreamQualityCap, settings.PreferredAudioLanguage)
+        var files = resolution.Ranked(settings.StreamQualityCap, settings.AudioFor(identity.IsAnime), StreamResolution.FirstFor(identity.IsAnime))
             .Where(item => item.IsDownloadable && !item.IsHls)
             .ToArray();
         foreach (var source in files)

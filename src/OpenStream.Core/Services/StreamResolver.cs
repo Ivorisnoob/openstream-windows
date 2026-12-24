@@ -53,6 +53,7 @@ public sealed class StreamResolver : IDisposable
         }
 
         var pending = providers.Select(provider => ResolveProviderAsync(provider, identity, cancellation)).ToList();
+        var waiting = providers.Select(provider => provider.Id).ToList();
         var sources = new List<StreamSource>();
         var failures = new List<StreamFailure>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -63,6 +64,7 @@ public sealed class StreamResolver : IDisposable
             var finished = await Task.WhenAny(pending);
             pending.Remove(finished);
             var result = await finished;
+            waiting.Remove(result.Provider.Id);
 
             if (result.Error is not null)
             {
@@ -77,7 +79,7 @@ public sealed class StreamResolver : IDisposable
                 }
             }
 
-            resolution = new StreamResolution { Sources = sources.ToArray(), Failures = failures.ToArray() };
+            resolution = new StreamResolution { Sources = sources.ToArray(), Failures = failures.ToArray(), Waiting = waiting.ToArray() };
             if (pending.Count > 0)
             {
                 progress?.Invoke(resolution);
