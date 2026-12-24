@@ -45,13 +45,12 @@
     <Grid>
         <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
             <StackPanel x:Name="Layout">
-                <Grid
+                <controls:PointerHost
                     x:Name="PlayerHost"
                     Height="480"
                     Background="Black"
                     RequestedTheme="Dark"
                     PointerMoved="OnPlayerPointerMoved"
-                    PointerEntered="OnPlayerPointerEntered"
                     PointerExited="OnPlayerPointerExited"
                     Tapped="OnPlayerTapped"
                     DoubleTapped="OnPlayerDoubleTapped">
@@ -286,7 +285,7 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
-                </Grid>
+                </controls:PointerHost>
 
                 <StackPanel x:Name="DetailsPanel" Margin="36,18,36,40" Spacing="20">
                     <Grid x:Name="DetailsHeader" ColumnSpacing="20">

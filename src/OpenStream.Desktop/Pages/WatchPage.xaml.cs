@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
@@ -33,15 +32,11 @@ public sealed partial class WatchPage : Page
     private bool _fullScreen;
     private bool _controlsVisible = true;
     private bool _controlsTimerRunning;
-    private bool _pointerOverPlayer;
     private bool _menuOpen;
-    private bool _cursorHidden;
+    private Windows.Foundation.Point _lastPointer;
     private bool _small;
     private bool _tapToggled;
     private readonly DispatcherQueueTimer _flashTimer;
-
-    [DllImport("user32.dll")]
-    private static extern int ShowCursor(bool show);
 
     public WatchPage()
     {
@@ -127,7 +122,6 @@ public sealed partial class WatchPage : Page
         }
 
         // Never leave the pointer hidden behind on another page or over another window.
-        _pointerOverPlayer = false;
         SetCursorHidden(false);
         App.Playback.Detach(PlayerElement);
 
@@ -402,26 +396,20 @@ public sealed partial class WatchPage : Page
         {
             DisarmControlsTimer();
 
-            // Only over the film, and only while it is running: the pointer should never
-            // vanish over the details panel, the sidebar or a paused frame.
-            if (_pointerOverPlayer && App.Playback.IsPlaying && App.Playback.Error is null)
+            // This only hides it over the film, so the page around it is not affected.
+            if (App.Playback.IsPlaying && App.Playback.Error is null)
             {
                 SetCursorHidden(true);
             }
         }
     }
 
-    /// <summary>Windows keeps the mouse pointer visible on its own, so it is hidden through the
-    /// cursor display counter. The flag keeps one hide paired with exactly one show.</summary>
     private void SetCursorHidden(bool hidden)
     {
-        if (_cursorHidden == hidden)
+        if (PlayerHost.IsPointerHidden != hidden)
         {
-            return;
+            PlayerHost.IsPointerHidden = hidden;
         }
-
-        _cursorHidden = hidden;
-        ShowCursor(!hidden);
     }
 
     private void ArmControlsTimer()
@@ -441,13 +429,16 @@ public sealed partial class WatchPage : Page
         _controlsTimer.Stop();
     }
 
-    private void OnPlayerPointerEntered(object sender, PointerRoutedEventArgs args)
-    {
-        _pointerOverPlayer = true;
-    }
-
     private void OnPlayerPointerMoved(object sender, PointerRoutedEventArgs args)
     {
+        // Windows also reports a move when only the pointer's shape or the layout changed.
+        var point = args.GetCurrentPoint(null).Position;
+        if (point == _lastPointer)
+        {
+            return;
+        }
+
+        _lastPointer = point;
         SetControlsVisible(true);
 
         // Movement keeps the controls up. Without this the timer set when they appeared can
@@ -461,7 +452,6 @@ public sealed partial class WatchPage : Page
 
     private void OnPlayerPointerExited(object sender, PointerRoutedEventArgs args)
     {
-        _pointerOverPlayer = false;
         SetCursorHidden(false);
 
         if (App.Playback.IsPlaying && App.Playback.Error is null)

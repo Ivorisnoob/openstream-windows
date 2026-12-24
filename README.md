@@ -12,7 +12,7 @@ decoration, and loading, empty and error states in the shape of the page they re
 See **[INSTALL.md](INSTALL.md)** for the installer steps, where the app is installed,
 uninstalling and the portable option.
 
-In short: download `artifacts/installer/OpenStream-0.2.1-win-x64.msi`, double-click
+In short: download `artifacts/installer/OpenStream-0.2.2-win-x64.msi`, double-click
 it, and choose an install folder (default `%LOCALAPPDATA%\Programs\OpenStream`, no
 administrator rights). The portable zip is also built.
 
@@ -57,8 +57,8 @@ Build the installer (and portable zip):
 It publishes the self-contained app and writes:
 
 ```text
-artifacts\installer\OpenStream-0.2.1-win-x64.msi
-artifacts\OpenStream-0.2.1-win-x64-portable.zip
+artifacts\installer\OpenStream-0.2.2-win-x64.msi
+artifacts\OpenStream-0.2.2-win-x64-portable.zip
 ```
 
 The MSI is per-user: no administrator prompt, default install folder
