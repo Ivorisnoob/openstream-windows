@@ -31,9 +31,7 @@
                     <TextBlock x:Name="ResultCount" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
-                    <StackPanel x:Name="GenreChips" Orientation="Horizontal" Spacing="8" Padding="0,0,0,2" />
-                </ScrollViewer>
+                <controls:WrapRow x:Name="GenreChips" Spacing="8" />
 
                 <ContentPresenter x:Name="SkeletonHost" Visibility="Collapsed" />
 

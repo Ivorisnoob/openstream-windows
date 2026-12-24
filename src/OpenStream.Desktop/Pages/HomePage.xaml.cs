@@ -282,7 +282,7 @@ public sealed partial class HomePage : Page, IRefreshable
 
     private void OnHeroSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        var target = Math.Clamp(args.NewSize.Width * 0.36, 320, 440);
+        var target = Math.Clamp(args.NewSize.Width * 0.36, 344, 440);
         if (Math.Abs(HeroHost.Height - target) > 1)
         {
             HeroHost.Height = target;

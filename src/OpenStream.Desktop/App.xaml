@@ -75,9 +75,13 @@
                 <Setter Property="OnContent" Value="" />
             </Style>
 
+            <!-- Every card below is at least as tall as it is with a two-line name. A row takes
+                 its height from the cards on screen, so a longer name further along would
+                 otherwise be cut off. -->
+
             <!-- A poster card: cover, title, one meta line. -->
             <DataTemplate x:Key="PosterCardTemplate">
-                <StackPanel Width="156" Spacing="6">
+                <StackPanel Width="156" MinHeight="304" Spacing="6">
                     <Border Height="234" CornerRadius="{StaticResource CoverRadius}" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                         <Grid>
                             <FontIcon Glyph="&#xE8B2;" FontSize="26" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
@@ -104,7 +108,7 @@
 
             <!-- A wide card for new episodes and other landscape-first rows. -->
             <DataTemplate x:Key="LandscapeCardTemplate">
-                <StackPanel Width="300" Spacing="8">
+                <StackPanel Width="300" MinHeight="243" Spacing="8">
                     <Border Height="169" CornerRadius="{StaticResource CoverRadius}" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                         <Grid>
                             <FontIcon Glyph="&#xE8B2;" FontSize="26" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
@@ -131,7 +135,7 @@
 
             <!-- Top 10: a big rank numeral beside the cover, both sitting on the cover's bottom. -->
             <DataTemplate x:Key="RankedCardTemplate">
-                <Grid Width="210" RowSpacing="6" ColumnSpacing="2">
+                <Grid Width="210" MinHeight="268" RowSpacing="6" ColumnSpacing="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="198" />
                         <RowDefinition Height="Auto" />
@@ -215,7 +219,7 @@
 
             <!-- A cast member: a round portrait, a name, a role. -->
             <DataTemplate x:Key="CastCardTemplate">
-                <StackPanel Width="108" Spacing="4" Padding="4">
+                <StackPanel Width="108" MinHeight="162" Spacing="4" Padding="4">
                     <Border Width="88" Height="88" CornerRadius="44" HorizontalAlignment="Center" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                         <Grid>
                             <FontIcon Glyph="&#xE77B;" FontSize="24" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
