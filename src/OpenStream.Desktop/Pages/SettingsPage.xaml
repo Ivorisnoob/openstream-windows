@@ -27,8 +27,8 @@
                 </ListViewItem>
                 <ListViewItem Tag="metadata" Padding="12,10" Margin="0,1">
                     <StackPanel Orientation="Horizontal" Spacing="10">
-                        <FontIcon Glyph="&#xE8A5;" FontSize="15" />
-                        <TextBlock Text="Metadata" />
+                        <FontIcon Glyph="&#xF2B7;" FontSize="15" />
+                        <TextBlock Text="Language" />
                     </StackPanel>
                 </ListViewItem>
                 <ListViewItem Tag="playback" Padding="12,10" Margin="0,1">
@@ -43,16 +43,16 @@
                         <TextBlock Text="Library" />
                     </StackPanel>
                 </ListViewItem>
-                <ListViewItem Tag="sources" Padding="12,10" Margin="0,1">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <FontIcon Glyph="&#xE774;" FontSize="15" />
-                        <TextBlock Text="Sources" />
-                    </StackPanel>
-                </ListViewItem>
                 <ListViewItem Tag="storage" Padding="12,10" Margin="0,1">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE7B8;" FontSize="15" />
                         <TextBlock Text="Storage" />
+                    </StackPanel>
+                </ListViewItem>
+                <ListViewItem Tag="advanced" Padding="12,10" Margin="0,1">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE9E9;" FontSize="15" />
+                        <TextBlock Text="Advanced" />
                     </StackPanel>
                 </ListViewItem>
                 <ListViewItem Tag="about" Padding="12,10" Margin="0,1">
@@ -121,7 +121,7 @@
                             <ComboBox x:Name="StartPageBox" Grid.Column="1" MinWidth="170" VerticalAlignment="Center" SelectionChanged="OnStartPageChanged" AutomationProperties.Name="Start page">
                                 <ComboBoxItem Content="Home" Tag="Home" />
                                 <ComboBoxItem Content="Browse" Tag="Browse" />
-                                <ComboBoxItem Content="Search" Tag="Search" />
+                                <ComboBoxItem Content="Calendar" Tag="Calendar" />
                                 <ComboBoxItem Content="Watch Later" Tag="Watch Later" />
                                 <ComboBoxItem Content="History" Tag="History" />
                                 <ComboBoxItem Content="Downloads" Tag="Downloads" />
@@ -134,34 +134,9 @@
 
             <!-- Metadata -->
             <StackPanel x:Name="SectionMetadata" Tag="section" Spacing="8" Margin="0,0,0,16">
-                <TextBlock Text="Metadata" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <Border Style="{StaticResource SettingsCard}" Tag="metadata tmdb api key language region english artwork">
+                <TextBlock Text="Language and region" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <Border Style="{StaticResource SettingsCard}" Tag="language region country english titles">
                     <StackPanel>
-                        <Grid Style="{StaticResource SettingsRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="TMDB API key" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="Without a key, OpenStream uses TMDB's shared demo key, which is heavily rate limited." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
-                                <TextBlock x:Name="ApiKeyStatus" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <HyperlinkButton Grid.Column="1" Content="Get a free key" Click="OnGetKeyClick" VerticalAlignment="Center" />
-                        </Grid>
-                        <Border Style="{StaticResource SettingsDivider}" />
-                        <Grid Style="{StaticResource SettingsRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <PasswordBox x:Name="ApiKeyBox" MaxWidth="420" HorizontalAlignment="Left" PlaceholderText="Paste a TMDB API key" PasswordRevealMode="Peek" AutomationProperties.Name="TMDB API key" />
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <Button x:Name="RemoveKeyButton" Content="Remove" Click="OnRemoveKeyClick" />
-                                <Button x:Name="SaveKeyButton" Content="Save key" Style="{ThemeResource AccentButtonStyle}" Click="OnSaveKeyClick" />
-                            </StackPanel>
-                        </Grid>
-                        <Border Style="{StaticResource SettingsDivider}" />
                         <Grid Style="{StaticResource SettingsRow}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -196,7 +171,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="Region" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="Which country's trending and availability rows are used." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Popular titles and release dates follow this country." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                             <ComboBox x:Name="RegionBox" Grid.Column="1" MinWidth="150" VerticalAlignment="Center" SelectionChanged="OnRegionChanged" AutomationProperties.Name="Region">
                                 <ComboBoxItem Content="United States" Tag="US" />
@@ -222,7 +197,7 @@
             <!-- Playback -->
             <StackPanel x:Name="SectionPlayback" Tag="section" Spacing="8" Margin="0,0,0,16">
                 <TextBlock Text="Playback" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <Border Style="{StaticResource SettingsCard}" Tag="playback autoplay next episode quality 4k 1080p 720p subtitles captions audio">
+                <Border Style="{StaticResource SettingsCard}" Tag="playback autoplay next episode quality 4k 1080p 720p subtitles captions audio skip intro size">
                     <StackPanel>
                         <Grid Style="{StaticResource SettingsRow}">
                             <Grid.ColumnDefinitions>
@@ -242,11 +217,23 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="Stream quality cap" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="The tallest picture the player picks from a source." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Skip button" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Offer to skip intros, recaps and credits when their times are known." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <ComboBox x:Name="QualityBox" Grid.Column="1" MinWidth="160" VerticalAlignment="Center" SelectionChanged="OnQualityChanged" AutomationProperties.Name="Stream quality cap">
-                                <ComboBoxItem Content="No cap" Tag="0" />
+                            <ToggleSwitch x:Name="SkipSwitch" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="OnSkipToggled" AutomationProperties.Name="Skip button" />
+                        </Grid>
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Picture quality" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="The best picture to use. Choose a lower one for slow internet." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="QualityBox" Grid.Column="1" MinWidth="160" VerticalAlignment="Center" SelectionChanged="OnQualityChanged" AutomationProperties.Name="Picture quality">
+                                <ComboBoxItem Content="Best available" Tag="0" />
                                 <ComboBoxItem Content="4K (2160p)" Tag="2160" />
                                 <ComboBoxItem Content="1440p" Tag="1440" />
                                 <ComboBoxItem Content="1080p" Tag="1080" />
@@ -261,8 +248,32 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="Preferred subtitle language" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="Tracks in this language are listed first in the player." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Always show subtitles" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Turn subtitles on when a film starts." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="SubtitlesSwitch" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="OnSubtitlesToggled" AutomationProperties.Name="Always show subtitles" />
+                        </Grid>
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Subtitle size" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="How large the words are." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="SubtitleSizeBox" Grid.Column="1" MinWidth="150" VerticalAlignment="Center" SelectionChanged="OnSubtitleSizeChanged" AutomationProperties.Name="Subtitle size"><ComboBoxItem Content="Small" Tag="0.75" /><ComboBoxItem Content="Normal" Tag="1" /><ComboBoxItem Content="Large" Tag="1.35" /><ComboBoxItem Content="Very large" Tag="1.75" /></ComboBox>
+                        </Grid>
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Subtitle language" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="The language subtitles start in." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                             <ComboBox x:Name="SubtitleBox" Grid.Column="1" MinWidth="170" VerticalAlignment="Center" SelectionChanged="OnSubtitleLanguageChanged" AutomationProperties.Name="Preferred subtitle language">
                                 <ComboBoxItem Content="English" Tag="English" />
@@ -287,8 +298,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="Preferred audio language" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="When a stream offers several dubs, the player starts on this one." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Sound language" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Used when a film has more than one. Subtitles turn on by themselves when it doesn't have this one." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                             <ComboBox x:Name="AudioLanguageBox" Grid.Column="1" MinWidth="170" VerticalAlignment="Center" SelectionChanged="OnAudioLanguageChanged" AutomationProperties.Name="Preferred audio language">
                                 <ComboBoxItem Content="English" Tag="English" />
@@ -313,7 +324,7 @@
             <!-- Library -->
             <StackPanel x:Name="SectionLibrary" Tag="section" Spacing="8" Margin="0,0,0,16">
                 <TextBlock Text="Library" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <Border Style="{StaticResource SettingsCard}" Tag="library history continue watching save progress privacy">
+                <Border Style="{StaticResource SettingsCard}" Tag="library history continue watching save progress privacy backup restore export import">
                     <StackPanel>
                         <Grid Style="{StaticResource SettingsRow}">
                             <Grid.ColumnDefinitions>
@@ -334,19 +345,23 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="Show Continue watching" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="Put the row above the shelves on Home." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Your unfinished films and series, at the top of Home." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                             <ToggleSwitch x:Name="ContinueSwitch" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="OnContinueToggled" AutomationProperties.Name="Show Continue watching" />
                         </Grid>
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Backup" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Save Watch Later, history and progress to a file, or add them back from one." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Button Content="Restore" Click="OnRestoreClick" /><Button Content="Back up" Click="OnBackupClick" /></StackPanel>
+                        </Grid>
                     </StackPanel>
-                </Border>
-            </StackPanel>
-
-            <!-- Sources -->
-            <StackPanel x:Name="SectionSources" Tag="section" Spacing="8" Margin="0,0,0,16">
-                <TextBlock Text="Sources" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <Border x:Name="SourcesCard" Style="{StaticResource SettingsCard}" Tag="sources providers extensions vidking yoru cypher breach neon vyse stream">
-                    <StackPanel x:Name="SourcesPanel" />
                 </Border>
             </StackPanel>
 
@@ -362,7 +377,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="Downloads" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="Files kept on this PC for offline playback." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Films and episodes you can watch without internet." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <Button Content="Clear finished" Click="OnClearDownloadsClick" />
@@ -376,7 +391,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="Local data" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="App folder" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock Text="Watch Later, progress, history and settings." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                             <Button Grid.Column="1" Content="Open folder" Click="OnOpenDataClick" VerticalAlignment="Center" />
@@ -388,10 +403,10 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="Metadata cache" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="Clear the answers TMDB has already returned in this session." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Saved pages and pictures" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Kept so everything opens quickly. They come back by themselves after clearing." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <Button Grid.Column="1" Content="Clear cache" Click="OnClearCacheClick" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Content="Clear" Click="OnClearCacheClick" VerticalAlignment="Center" />
                         </Grid>
                         <Border Style="{StaticResource SettingsDivider}" />
                         <Grid Style="{StaticResource SettingsRow}">
@@ -421,6 +436,70 @@
                 </Border>
             </StackPanel>
 
+            <!-- Advanced -->
+            <StackPanel x:Name="SectionSources" Tag="section" Spacing="8" Margin="0,0,0,16">
+                <TextBlock Text="Advanced" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <TextBlock Text="Everything here already works. Change it only if you know why." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                <Border Style="{StaticResource SettingsCard}" Tag="advanced graphics card hardware decoding picture broken green">
+                    <StackPanel>
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Use the graphics card" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Smoother and cooler. Turn it off if the picture looks broken." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="HardwareSwitch" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="OnHardwareToggled" AutomationProperties.Name="Use the graphics card" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="Where films come from" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                <Border Style="{StaticResource SettingsCard}" Tag="sources providers extensions stremio add-on addon stream">
+                    <StackPanel>
+                        <StackPanel x:Name="SourcesPanel" />
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="AddonBox" PlaceholderText="Paste a Stremio add-on address" MaxWidth="480" HorizontalAlignment="Stretch" AutomationProperties.Name="Stremio add-on address" />
+                            <Button x:Name="AddAddonButton" Grid.Column="1" Content="Add" Click="OnAddAddonClick" VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SettingsCard}" Tag="tmdb api key catalog metadata">
+                    <StackPanel>
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Your own film catalog key" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="You don't need one. OpenStream already comes with a key for TMDB, where titles and pictures come from." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
+                                <TextBlock x:Name="ApiKeyStatus" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <HyperlinkButton Grid.Column="1" Content="Get a free key" Click="OnGetKeyClick" VerticalAlignment="Center" />
+                        </Grid>
+                        <Border Style="{StaticResource SettingsDivider}" />
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox x:Name="ApiKeyBox" MaxWidth="420" HorizontalAlignment="Left" PlaceholderText="Paste a TMDB API key" PasswordRevealMode="Peek" AutomationProperties.Name="TMDB API key" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="RemoveKeyButton" Content="Remove" Click="OnRemoveKeyClick" />
+                                <Button x:Name="SaveKeyButton" Content="Save key" Style="{ThemeResource AccentButtonStyle}" Click="OnSaveKeyClick" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
             <!-- About -->
             <StackPanel x:Name="SectionAbout" Tag="section" Spacing="8" Margin="0,0,0,16">
                 <TextBlock Text="About" Style="{ThemeResource BodyStrongTextBlockStyle}" />
@@ -434,7 +513,7 @@
                             <StackPanel VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="OpenStream for Windows" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock x:Name="VersionText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="A native WinUI 3 client for the OpenStream library. Titles and artwork come from TMDB." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
+                                <TextBlock Text="Movies, series and anime. Playback by mpv; its licence and the others are in licenses.txt beside the app." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
                             </StackPanel>
                             <HyperlinkButton Grid.Column="1" Content="GitHub" Click="OnOpenGitHubClick" VerticalAlignment="Center" />
                         </Grid>

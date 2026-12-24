@@ -21,10 +21,10 @@ public sealed partial class ErrorState : UserControl
         if (error is TmdbException { Status: System.Net.HttpStatusCode.Unauthorized })
         {
             Show(
-                "TMDB needs a key",
-                "OpenStream reads its catalog from TMDB. Add a free API key in Settings to load Home, Search and title pages.",
+                "The film catalog needs a key",
+                "Add a free key in Settings, under Advanced, to load Home, Search and title pages.",
                 "\uE8D7",
-                "Add API key",
+                "Open Settings",
                 () => OpenStream.Helpers.Navigator.Go(typeof(OpenStream.Pages.SettingsPage)));
             return;
         }
@@ -67,9 +67,9 @@ public static class ErrorText
 {
     public static string Title(Exception error) => error switch
     {
-        StreamResolveException => "No source found",
-        TmdbException tmdb when tmdb.Status is System.Net.HttpStatusCode.Unauthorized => "TMDB needs a key",
-        TmdbException tmdb when tmdb.Status is System.Net.HttpStatusCode.TooManyRequests => "TMDB is busy",
+        StreamResolveException => "Not available right now",
+        TmdbException tmdb when tmdb.Status is System.Net.HttpStatusCode.Unauthorized => "The film catalog needs a key",
+        TmdbException tmdb when tmdb.Status is System.Net.HttpStatusCode.TooManyRequests => "Busy right now",
         TmdbException => "Could not load this",
         HttpRequestException => "No connection",
         OperationCanceledException => "Cancelled",
@@ -80,8 +80,8 @@ public static class ErrorText
     {
         StreamResolveException => error.Message,
         TmdbException => error.Message,
-        HttpRequestException => "The network request did not reach its destination. Check the connection and try again.",
+        HttpRequestException => "Check your internet connection, then try again.",
         OperationCanceledException => "The request was cancelled.",
-        _ => "OpenStream hit an unexpected problem. Try again, and check the crash log if it keeps happening.",
+        _ => "Try again. If it keeps happening, restart OpenStream.",
     };
 }

@@ -106,6 +106,26 @@
       </Component>
     </DirectoryRef>
 
+    <!-- "Open with" for video files. It adds a choice and never takes over the default. -->
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="OpenWith" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe" Name="FriendlyAppName" Type="string" Value="OpenStream" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]OpenStream.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".mkv" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".mp4" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".m4v" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".avi" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".mov" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".webm" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".ts" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".m2ts" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".wmv" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".flv" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".mpg" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\OpenStream.exe\SupportedTypes" Name=".mpeg" Type="string" Value="" />
+      </Component>
+    </DirectoryRef>
+
     <Icon Id="AppIcon.ico" SourceFile="$(var.PublishDir)\Assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Ivorisnoob/OpenStream" />

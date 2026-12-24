@@ -10,8 +10,7 @@ public sealed record DownloadRequest(
     string Title,
     string? EpisodeTitle,
     string? PosterPath,
-    string? BackdropPath,
-    StreamSource? Source = null);
+    string? BackdropPath);
 
 public sealed class DownloadException : Exception
 {
@@ -57,9 +56,10 @@ public sealed class DownloadManager : IDisposable
         {
             foreach (var entry in _entries)
             {
-                if (entry.State == DownloadState.Downloading || entry.State == DownloadState.Queued)
+                // The app was closed in the middle of it: carry on where it stopped.
+                if (entry.State == DownloadState.Downloading)
                 {
-                    entry.State = DownloadState.Paused;
+                    entry.State = DownloadState.Queued;
                 }
 
                 if (entry.State == DownloadState.Completed && !File.Exists(entry.FilePath))
@@ -76,6 +76,9 @@ public sealed class DownloadManager : IDisposable
     }
 
     public event Action? Changed;
+
+    /// <summary>A download completed or gave up. Raised on a background thread.</summary>
+    public event Action<DownloadEntry>? Finished;
 
     public IReadOnlyList<DownloadEntry> Downloads
     {
@@ -98,7 +101,9 @@ public sealed class DownloadManager : IDisposable
         }
     }
 
-    public async Task<DownloadEntry> EnqueueAsync(DownloadRequest request, CancellationToken cancellation = default)
+    /// <summary>Adds a title to the queue at once. Its link is found when its turn comes, so the
+    /// link is fresh and nobody waits on the button.</summary>
+    public DownloadEntry Enqueue(DownloadRequest request)
     {
         var existing = Find(request.Identity.Key);
         if (existing is not null && existing.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Completed)
@@ -106,8 +111,6 @@ public sealed class DownloadManager : IDisposable
             return existing;
         }
 
-        var source = request.Source ?? await ResolveSourceAsync(request.Identity, cancellation);
-        var extension = ExtensionOf(source.Url);
         var entry = new DownloadEntry
         {
             Key = request.Identity.Key,
@@ -119,9 +122,9 @@ public sealed class DownloadManager : IDisposable
             EpisodeTitle = request.EpisodeTitle,
             PosterPath = request.PosterPath,
             BackdropPath = request.BackdropPath,
-            Url = source.Url,
-            Headers = new Dictionary<string, string>(source.Headers, StringComparer.OrdinalIgnoreCase),
-            FilePath = Path.Combine(DataPaths.DownloadsFolder, SafeFileName($"{request.Title}-{request.Identity.Key}{extension}")),
+            ImdbId = request.Identity.ImdbId,
+            Year = request.Identity.Year,
+            IsAnime = request.Identity.IsAnime,
             State = DownloadState.Queued,
             TotalBytes = 0,
             DownloadedBytes = 0,
@@ -138,7 +141,7 @@ public sealed class DownloadManager : IDisposable
                     return previous;
                 }
 
-                TryDelete(previous.FilePath + ".part");
+                DeleteFiles(previous);
                 _entries.RemoveAt(old);
             }
 
@@ -205,8 +208,7 @@ public sealed class DownloadManager : IDisposable
                 _activeCancellation?.Cancel();
             }
 
-            TryDelete(entry.FilePath);
-            TryDelete(entry.FilePath + ".part");
+            DeleteFiles(entry);
             _entries.Remove(entry);
             Save();
         }
@@ -246,10 +248,10 @@ public sealed class DownloadManager : IDisposable
         }
 
         throw new DownloadException(resolution.Sources.Count == 0
-            ? "No source could be found for this title."
+            ? "This title is not available to download right now."
             : files.Length == 0
-                ? "This title's streams are adaptive only. Downloads need a direct file source."
-                : "Every file link for this title is dead right now. Try again later.");
+                ? "This title can be watched but not downloaded."
+                : "This title is not available to download right now. Try again later.");
     }
 
     private void StartWorker()
@@ -298,7 +300,7 @@ public sealed class DownloadManager : IDisposable
             Changed?.Invoke();
             try
             {
-                await DownloadFileAsync(next, token);
+                await DownloadAsync(next, token);
                 lock (_gate)
                 {
                     next.State = DownloadState.Completed;
@@ -311,7 +313,12 @@ public sealed class DownloadManager : IDisposable
             {
                 lock (_gate)
                 {
-                    if (next.State == DownloadState.Downloading)
+                    if (!_entries.Contains(next))
+                    {
+                        // Removed while it was running; the file was still open then.
+                        DeleteFiles(next);
+                    }
+                    else if (next.State == DownloadState.Downloading && !_disposed)
                     {
                         next.State = DownloadState.Paused;
                     }
@@ -324,7 +331,7 @@ public sealed class DownloadManager : IDisposable
                 lock (_gate)
                 {
                     next.State = DownloadState.Failed;
-                    next.Error = error is DownloadException ? error.Message : "The download stopped: " + error.Message;
+                    next.Error = error is DownloadException ? error.Message : "The download stopped. Press the button to carry on.";
                     Save();
                 }
             }
@@ -338,9 +345,98 @@ public sealed class DownloadManager : IDisposable
                 }
 
                 Changed?.Invoke();
+                if (next.State is DownloadState.Completed or DownloadState.Failed)
+                {
+                    Finished?.Invoke(next);
+                }
             }
         }
     }
+
+    /// <summary>Finds a link when there is none, and gets a new one when it has expired. A dropped
+    /// connection is picked up again by itself.</summary>
+    private async Task DownloadAsync(DownloadEntry entry, CancellationToken cancellation)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var before = entry.DownloadedBytes;
+            try
+            {
+                if (entry.Url.Length == 0)
+                {
+                    await FindLinkAsync(entry, cancellation);
+                }
+
+                await DownloadFileAsync(entry, cancellation);
+                return;
+            }
+            catch (LinkExpiredException error)
+            {
+                entry.Url = "";
+                if (attempt >= 5)
+                {
+                    throw new DownloadException("This title is not available to download right now. Try again later.", error);
+                }
+            }
+            catch (Exception error) when (error is HttpRequestException or DroppedException ||
+                                          (error is IOException && error is not FileNotFoundException))
+            {
+                // Only failures in a row count. A long film may drop many times and still arrive.
+                if (entry.DownloadedBytes > before + (1024 * 1024))
+                {
+                    attempt = 0;
+                }
+
+                if (attempt >= 5)
+                {
+                    throw;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1)), cancellation);
+            }
+        }
+    }
+
+    private async Task FindLinkAsync(DownloadEntry entry, CancellationToken cancellation)
+    {
+        var source = await ResolveSourceAsync(new MediaIdentity
+        {
+            TmdbId = entry.TmdbId,
+            Kind = entry.Kind,
+            Title = entry.Title,
+            Year = entry.Year,
+            ImdbId = entry.ImdbId,
+            IsAnime = entry.IsAnime,
+            Season = entry.Season,
+            Episode = entry.Episode,
+        }, cancellation);
+
+        lock (_gate)
+        {
+            entry.Url = source.Url;
+            entry.Headers = new Dictionary<string, string>(source.Headers, StringComparer.OrdinalIgnoreCase);
+            if (entry.FilePath.Length == 0)
+            {
+                entry.FilePath = Path.Combine(
+                    DataPaths.DownloadsFolder, SafeFileName($"{entry.Title}-{entry.Key}{ExtensionOf(source.Url)}"));
+            }
+
+            Save();
+        }
+    }
+
+    private static void DeleteFiles(DownloadEntry entry)
+    {
+        if (entry.FilePath.Length > 0)
+        {
+            TryDelete(entry.FilePath);
+            TryDelete(entry.FilePath + ".part");
+        }
+    }
+
+    private sealed class LinkExpiredException : Exception;
+
+    private sealed class DroppedException : Exception;
 
     private async Task DownloadFileAsync(DownloadEntry entry, CancellationToken cancellation)
     {
@@ -365,17 +461,29 @@ public sealed class DownloadManager : IDisposable
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
         if (!response.IsSuccessStatusCode)
         {
-            throw new DownloadException($"The server returned HTTP {(int)response.StatusCode}.");
+            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                TryDelete(part);
+            }
+
+            throw new LinkExpiredException();
         }
 
         // A link that expired often answers 200 with a web page. That must never become the film.
         if (response.Content.Headers.ContentType?.MediaType is { } type &&
             type.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
         {
-            throw new DownloadException("The link has expired. Remove this download and start it again.");
+            throw new LinkExpiredException();
         }
 
+        // A new link can lead to another copy of the film. Only the same size may be continued.
         var append = existing > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+        if (append && entry.TotalBytes > 0 && response.Content.Headers.ContentRange?.Length is { } size && size != entry.TotalBytes)
+        {
+            TryDelete(part);
+            throw new DroppedException();
+        }
+
         if (!append)
         {
             existing = 0;
@@ -407,7 +515,20 @@ public sealed class DownloadManager : IDisposable
 
         while (true)
         {
-            var read = await input.ReadAsync(buffer, cancellation);
+            int read;
+            using (var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                stalled.CancelAfter(TimeSpan.FromSeconds(45));
+                try
+                {
+                    read = await input.ReadAsync(buffer, stalled.Token);
+                }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                {
+                    throw new DroppedException();
+                }
+            }
+
             if (read <= 0)
             {
                 break;
@@ -433,7 +554,7 @@ public sealed class DownloadManager : IDisposable
 
         if (total > 0 && entry.DownloadedBytes < total + existing)
         {
-            throw new DownloadException("The connection dropped before the file was complete. Resume to carry on.");
+            throw new DroppedException();
         }
 
         lock (_gate)

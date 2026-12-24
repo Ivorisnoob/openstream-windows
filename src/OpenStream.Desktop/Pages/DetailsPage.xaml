@@ -151,9 +151,9 @@
                                                     </MenuFlyoutItem.Icon>
                                                 </MenuFlyoutItem>
                                                 <MenuFlyoutSeparator />
-                                                <MenuFlyoutItem Text="Add to Watch Later" Click="OnSaveClick">
+                                                <MenuFlyoutItem Text="Mark as watched or not" Click="OnMarkFilmClick">
                                                     <MenuFlyoutItem.Icon>
-                                                        <FontIcon Glyph="&#xE728;" />
+                                                        <FontIcon Glyph="&#xE73E;" />
                                                     </MenuFlyoutItem.Icon>
                                                 </MenuFlyoutItem>
                                             </MenuFlyout>
@@ -271,8 +271,6 @@
                                     <TextBlock Text="Original title" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock x:Name="FactOriginal" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                                 </StackPanel>
-                                <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                <TextBlock Text="Streams are found when you press Play. Sources can be managed in Settings." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                     </Grid>

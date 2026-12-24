@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -34,6 +35,9 @@ public sealed partial class WatchPage : Page
     private bool _controlsTimerRunning;
     private bool _pointerOverPlayer;
     private bool _cursorHidden;
+    private bool _small;
+    private bool _tapToggled;
+    private readonly DispatcherQueueTimer _flashTimer;
 
     [DllImport("user32.dll")]
     private static extern int ShowCursor(bool show);
@@ -47,6 +51,10 @@ public sealed partial class WatchPage : Page
         Scrubber.AddHandler(PointerPressedEvent, new PointerEventHandler(OnScrubberPressed), true);
         Scrubber.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnScrubberReleased), true);
         Scrubber.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(OnScrubberCaptureLost), true);
+        _flashTimer = DispatcherQueue.CreateTimer();
+        _flashTimer.Interval = TimeSpan.FromMilliseconds(900);
+        _flashTimer.IsRepeating = false;
+        _flashTimer.Tick += (_, _) => FlashHost.Opacity = 0;
         _controlsTimer = DispatcherQueue.CreateTimer();
         _controlsTimer.Interval = TimeSpan.FromSeconds(3);
         _controlsTimer.IsRepeating = false;
@@ -67,7 +75,6 @@ public sealed partial class WatchPage : Page
         App.Playback.CurrentChanged += OnPlaybackChanged;
         App.Playback.StateChanged += OnPlaybackChanged;
         App.Playback.PositionChanged += OnPlaybackChanged;
-        App.Playback.SourcesChanged += OnPlaybackChanged;
         App.Playback.AutoplayChanged += OnPlaybackChanged;
         App.Library.WatchLaterChanged += OnLibraryChanged;
         if (App.Shell is { } shell)
@@ -95,7 +102,6 @@ public sealed partial class WatchPage : Page
         App.Playback.CurrentChanged -= OnPlaybackChanged;
         App.Playback.StateChanged -= OnPlaybackChanged;
         App.Playback.PositionChanged -= OnPlaybackChanged;
-        App.Playback.SourcesChanged -= OnPlaybackChanged;
         App.Playback.AutoplayChanged -= OnPlaybackChanged;
         App.Library.WatchLaterChanged -= OnLibraryChanged;
         if (App.Shell is { } shell)
@@ -112,6 +118,11 @@ public sealed partial class WatchPage : Page
         {
             App.Shell.ToggleFullScreen();
         }
+
+        if (App.Shell?.IsSmall == true)
+        {
+            App.Shell.ToggleSmall();
+        }
     }
 
     private void OnLoaded(object sender, RoutedEventArgs args)
@@ -120,6 +131,8 @@ public sealed partial class WatchPage : Page
         UpdatePlaybackUi();
         ApplyChromeLayout(ActualWidth);
         UpdatePlayerHeight();
+        // Keys only arrive when something on the page has focus.
+        PlayPauseButton.Focus(FocusState.Programmatic);
     }
 
     private async Task StartPlaybackAsync(PlaybackRequest request)
@@ -175,7 +188,11 @@ public sealed partial class WatchPage : Page
             meta.Add(year.ToString());
         }
 
-        meta.Add(_request.Kind.Label());
+        if (!_request.IsOwnFile)
+        {
+            meta.Add(_request.Kind.Label());
+        }
+
         if (_request.RuntimeMinutes is > 0)
         {
             meta.Add(MediaDetails.FormatMinutes(_request.RuntimeMinutes.Value));
@@ -191,7 +208,12 @@ public sealed partial class WatchPage : Page
         OverviewText.Visibility = string.IsNullOrWhiteSpace(_request.Overview) ? Visibility.Collapsed : Visibility.Visible;
 
         var backdrop = TmdbImage.Backdrop(_request.BackdropPath, 1280);
-        Art.SetPixels(PosterFallback, 1600);
+        var ownFile = _request.IsOwnFile ? Visibility.Collapsed : Visibility.Visible;
+        SaveButton.Visibility = ownFile;
+        TitleButton.Visibility = ownFile;
+        DownloadButton.Visibility = _request.LocalFilePath is null ? Visibility.Visible : Visibility.Collapsed;
+
+        Art.SetPixels(PosterFallback, 640);
         Art.SetSource(PosterFallback, backdrop);
 
         UpdateSaveButton();
@@ -245,7 +267,6 @@ public sealed partial class WatchPage : Page
             : episodes.Skip(index + 1).Take(4).ToArray();
         UpNextList.ItemsSource = next;
         UpNextSection.Visibility = next.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        NextButton.IsEnabled = _request.NextEpisode is not null;
     }
 
     private void UpdatePlaybackUi()
@@ -261,9 +282,12 @@ public sealed partial class WatchPage : Page
 
         BusyHost.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         Busy.IsActive = busy;
-        BusyLabel.Text = playback.IsSeeking
-            ? "Seeking\u2026"
-            : loading ? "Finding a source\u2026" : "Buffering\u2026";
+        BusyLabel.Text = playback.BusyText;
+        BusyLabel.Visibility = playback.BusyText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PlayerElement.Opacity = playback.HasPicture ? 1 : 0;
+
+        SkipSegmentButton.Content = playback.CurrentSkip?.Label;
+        SkipSegmentButton.Visibility = playback.CurrentSkip is null ? Visibility.Collapsed : Visibility.Visible;
 
         var duration = playback.Duration;
         var position = playback.Position;
@@ -283,25 +307,22 @@ public sealed partial class WatchPage : Page
         _syncingVolume = false;
         MuteIcon.Glyph = playback.IsMuted || playback.Volume <= 0 ? "\uE74F" : "\uE767";
 
-        SourceLabel.Text = playback.Error is { Length: > 0 }
-            ? ""
-            : playback.CurrentSource is { } source
-                ? $"{source.ProviderName}  \u00B7  {source.QualityLabel}"
-                : loading ? "Finding a source..." : "";
-
-        NextButton.IsEnabled = playback.Current?.NextEpisode is not null;
+        NextButton.Visibility = playback.Current?.NextEpisode is not null && !_small ? Visibility.Visible : Visibility.Collapsed;
+        AudioButton.Visibility = playback.AudioTracks.Count > 1 && !_small ? Visibility.Visible : Visibility.Collapsed;
 
         if (playback.Error is { Length: > 0 } error)
         {
             ShowPlaybackError(error);
-            Chrome.Visibility = Visibility.Collapsed;
+            // The way back and the volume stay in reach.
+            TransportBar.Visibility = Visibility.Collapsed;
+            SetControlsVisible(true);
             CenterPlay.Visibility = Visibility.Collapsed;
             BusyHost.Visibility = Visibility.Collapsed;
         }
         else
         {
             ErrorHost.Visibility = Visibility.Collapsed;
-            Chrome.Visibility = Visibility.Visible;
+            TransportBar.Visibility = Visibility.Visible;
         }
 
         if (playback.AutoplayNext is { } next)
@@ -331,16 +352,12 @@ public sealed partial class WatchPage : Page
     private void ShowPlaybackError(string message)
     {
         ErrorHost.Visibility = Visibility.Visible;
-        var details = App.Playback.Failures.Count == 0
-            ? null
-            : string.Join("\n", App.Playback.Failures.Select(failure => $"{failure.ProviderName}: {failure.Message}"));
         PlayerError.Show(
-            "Playback stopped",
+            _request?.LocalFilePath is null ? "Can't play this right now" : "Can't play this file",
             message,
             "\uE8B2",
             "Try again",
-            () => _ = App.Playback.PlayAsync(_request!, restart: true),
-            details);
+            () => _ = App.Playback.PlayAsync(_request!, restart: true));
     }
 
     private void SetControlsVisible(bool visible)
@@ -447,13 +464,12 @@ public sealed partial class WatchPage : Page
             return;
         }
 
-        if (Chrome.Opacity < 1)
+        _tapToggled = Chrome.Opacity >= 1 || args.PointerDeviceType == PointerDeviceType.Mouse;
+        SetControlsVisible(true);
+        if (_tapToggled)
         {
-            SetControlsVisible(true);
-            return;
+            App.Playback.Toggle();
         }
-
-        App.Playback.Toggle();
     }
 
     private void OnPlayerDoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
@@ -463,13 +479,20 @@ public sealed partial class WatchPage : Page
             return;
         }
 
-        if (_fullScreen)
+        // The first of the two clicks paused the film. Undo that.
+        if (_tapToggled)
         {
-            ToggleFullScreen();
+            _tapToggled = false;
+            App.Playback.Toggle();
+        }
+
+        if (_small)
+        {
+            OnSmallClick(sender, args);
             return;
         }
 
-        SetTheater(!_theater);
+        ToggleFullScreen();
     }
 
     /// <summary>Taps on the transport or on any button belong to those controls. Without this
@@ -532,7 +555,8 @@ public sealed partial class WatchPage : Page
 
     private void OnVolumeChanged(object sender, RangeBaseValueChangedEventArgs args)
     {
-        if (_syncingVolume)
+        // The slider also reports the value it is created with, which is nobody's choice.
+        if (_syncingVolume || !IsLoaded)
         {
             return;
         }
@@ -540,117 +564,248 @@ public sealed partial class WatchPage : Page
         App.Playback.SetVolume(args.NewValue);
     }
 
+    private static MenuFlyoutItem Choice(string text, bool selected, Action click)
+    {
+        var item = new MenuFlyoutItem { Text = text, Icon = selected ? new FontIcon { Glyph = "\uE73E" } : null };
+        item.Click += (_, _) => click();
+        return item;
+    }
+
     private void OnCaptionsMenuOpening(object sender, object args)
     {
-        CaptionsMenu.Items.Clear();
+        var playback = App.Playback;
         var preferred = App.Settings.Current.PreferredSubtitleLanguage;
-        var subtitles = App.Playback.Subtitles
-            .OrderByDescending(track => MatchesLanguage(track, preferred))
-            .ThenBy(track => track.Label, StringComparer.CurrentCulture)
+        CaptionsMenu.Items.Clear();
+        CaptionsMenu.Items.Add(Choice("Off", !playback.SubtitlesOn, () => _ = playback.SelectSubtitleAsync(null)));
+
+        var tracks = playback.Subtitles
+            .OrderByDescending(track => track.Selected)
+            .ThenByDescending(track => Languages.Same(track.Language, preferred))
             .ToArray();
-        var selected = App.Playback.SelectedSubtitle;
-
-        var off = new MenuFlyoutItem { Text = "Off", Icon = selected is null ? new FontIcon { Glyph = "\uE73E" } : null };
-        off.Click += async (_, _) => await App.Playback.SelectSubtitleAsync(null);
-        CaptionsMenu.Items.Add(off);
-
-        if (subtitles.Length == 0)
+        foreach (var track in tracks.Take(8))
         {
-            var none = new MenuFlyoutItem { Text = "No subtitles in this source", IsEnabled = false };
-            CaptionsMenu.Items.Add(none);
-            return;
+            CaptionsMenu.Items.Add(Choice(track.Label, track.Selected, () => _ = playback.SelectSubtitleAsync(track.Id)));
+        }
+
+        if (tracks.Length > 8)
+        {
+            var more = new MenuFlyoutSubItem { Text = "More" };
+            foreach (var track in tracks.Skip(8))
+            {
+                more.Items.Add(Choice(track.Label, track.Selected, () => _ = playback.SelectSubtitleAsync(track.Id)));
+            }
+
+            CaptionsMenu.Items.Add(more);
         }
 
         CaptionsMenu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var track in subtitles)
+        if (_request is { IsOwnFile: false })
         {
-            var isSelected = selected is not null &&
-                             string.Equals(selected.Url, track.Url, StringComparison.OrdinalIgnoreCase);
-            var item = new MenuFlyoutItem
+            CaptionsMenu.Items.Add(Choice($"Find {preferred} subtitles", false, () => _ = FindSubtitlesAsync(preferred)));
+        }
+
+        CaptionsMenu.Items.Add(Choice("Choose a file", false, () => _ = App.Shell?.PickFileAsync(subtitles: true)));
+
+        var size = new MenuFlyoutSubItem { Text = "Size" };
+        foreach (var (label, scale) in new[] { ("Small", 0.75), ("Normal", 1.0), ("Large", 1.35), ("Very large", 1.75) })
+        {
+            size.Items.Add(Choice(
+                label, Math.Abs(App.Settings.Current.SubtitleScale - scale) < 0.05, () => playback.SetSubtitleScale(scale)));
+        }
+
+        CaptionsMenu.Items.Add(size);
+        if (!playback.SubtitlesOn)
+        {
+            return;
+        }
+
+        var timing = new MenuFlyoutSubItem { Text = "Words out of step?" };
+        timing.Items.Add(Choice("Show half a second earlier", false, () => Shift(-0.5)));
+        timing.Items.Add(Choice("Show half a second later", false, () => Shift(0.5)));
+        if (playback.SubtitleDelay != 0)
+        {
+            timing.Items.Add(Choice("Back to normal", false, () => Shift(-playback.SubtitleDelay)));
+        }
+
+        CaptionsMenu.Items.Add(timing);
+
+        void Shift(double by)
+        {
+            playback.SetSubtitleDelay(playback.SubtitleDelay + by);
+            Flash(playback.SubtitleDelay switch
             {
-                Text = string.IsNullOrWhiteSpace(track.Language)
-                    ? track.Label
-                    : $"{track.Label}  ({track.Language})",
-                Icon = isSelected ? new FontIcon { Glyph = "\uE73E" } : null,
-            };
-            item.Click += async (_, _) => await App.Playback.SelectSubtitleAsync(track);
-            CaptionsMenu.Items.Add(item);
+                0 => "Subtitles back to normal",
+                < 0 => $"Subtitles {-playback.SubtitleDelay:0.0} s earlier",
+                _ => $"Subtitles {playback.SubtitleDelay:0.0} s later",
+            });
         }
     }
 
-    private static bool MatchesLanguage(SubtitleTrack track, string language) =>
-        (!string.IsNullOrWhiteSpace(track.Language) &&
-         track.Language.Contains(language, StringComparison.OrdinalIgnoreCase)) ||
-        track.Label.Contains(language, StringComparison.OrdinalIgnoreCase);
+    private async Task FindSubtitlesAsync(string language)
+    {
+        Flash("Looking for subtitles");
+        var before = App.Playback.Subtitles.Count;
+        await App.Playback.FindSubtitlesAsync(language);
+        var found = App.Playback.Subtitles;
+        if (found.Count == before)
+        {
+            Flash($"No more {language} subtitles");
+            return;
+        }
+
+        // The most downloaded one is first and nearly always right.
+        await App.Playback.SelectSubtitleAsync(found[before].Id);
+        Flash($"{language} subtitles on");
+    }
 
     private void OnAudioMenuOpening(object sender, object args)
     {
         AudioMenu.Items.Clear();
-        var tracks = App.Playback.AudioTracks;
-        var selected = App.Playback.SelectedAudioTrackIndex;
-
-        if (tracks.Count == 0)
+        foreach (var track in App.Playback.AudioTracks)
         {
-            AudioMenu.Items.Add(new MenuFlyoutItem
-            {
-                Text = App.Playback.IsLoading ? "Finding audio tracks..." : "No audio track information",
-                IsEnabled = false,
-            });
-            return;
-        }
-
-        foreach (var track in tracks)
-        {
-            var showLanguage = !string.IsNullOrWhiteSpace(track.Language) &&
-                               !string.Equals(track.Language, track.Label, StringComparison.OrdinalIgnoreCase);
-            var item = new MenuFlyoutItem
-            {
-                Text = showLanguage ? $"{track.Label}  ({track.Language})" : track.Label,
-                Icon = track.Index == selected ? new FontIcon { Glyph = "\uE73E" } : null,
-            };
-            var index = track.Index;
-            item.Click += (_, _) => App.Playback.SelectAudioTrack(index);
-            AudioMenu.Items.Add(item);
+            AudioMenu.Items.Add(Choice(track.Label, track.Selected, () => App.Playback.SelectAudio(track.Id)));
         }
     }
 
     private void OnSourcesMenuOpening(object sender, object args)
     {
+        var playback = App.Playback;
         SourcesMenu.Items.Clear();
-        var sources = App.Playback.Sources;
-        if (sources.Count == 0)
+
+        if (playback.Qualities is { Count: > 0 } heights)
         {
-            SourcesMenu.Items.Add(new MenuFlyoutItem
+            var quality = new MenuFlyoutSubItem { Text = "Quality" };
+            var now = playback.CurrentSource?.Height is > 0 and var known ? known : playback.PictureHeight;
+            quality.Items.Add(Choice(
+                playback.ChosenQuality is null && now > 0 ? $"Automatic ({StreamQuality.Label(now)})" : "Automatic",
+                playback.ChosenQuality is null,
+                () => _ = playback.SetQualityAsync(null)));
+            foreach (var height in heights)
             {
-                Text = App.Playback.IsLoading ? "Finding sources..." : "No sources found",
-                IsEnabled = false,
-            });
+                quality.Items.Add(Choice(
+                    StreamQuality.Label(height), playback.ChosenQuality == height, () => _ = playback.SetQualityAsync(height)));
+            }
+
+            SourcesMenu.Items.Add(quality);
+        }
+
+        var speed = new MenuFlyoutSubItem { Text = "Speed" };
+        foreach (var value in new[] { 0.5, 0.75, 1, 1.25, 1.5, 2 })
+        {
+            speed.Items.Add(Choice(value == 1 ? "Normal" : $"{value}x", playback.Speed == value, () => playback.SetSpeed(value)));
+        }
+
+        SourcesMenu.Items.Add(speed);
+
+        var sleep = new MenuFlyoutSubItem { Text = "Sleep timer" };
+        sleep.Items.Add(Choice("Off", playback.SleepAt is null && !playback.SleepAfterThis, () => playback.SetSleep(null)));
+        foreach (var minutes in new[] { 15, 30, 60, 90 })
+        {
+            sleep.Items.Add(Choice($"In {minutes} minutes", false, () =>
+            {
+                playback.SetSleep(TimeSpan.FromMinutes(minutes));
+                Flash($"Pausing in {minutes} minutes");
+            }));
+        }
+
+        sleep.Items.Add(Choice(
+            _request?.Kind == MediaKind.Tv ? "After this episode" : "After this film",
+            playback.SleepAfterThis,
+            () => playback.SetSleep(null, afterThis: true)));
+        SourcesMenu.Items.Add(sleep);
+
+        SourcesMenu.Items.Add(new MenuFlyoutSeparator());
+        SourcesMenu.Items.Add(Choice("Fill the screen", playback.FillScreen, () => playback.SetFillScreen(!playback.FillScreen)));
+        SourcesMenu.Items.Add(Choice("Quiet nights (even out loud sounds)", playback.NightMode, () => playback.SetNightMode(!playback.NightMode)));
+        if (playback.HasPicture)
+        {
+            SourcesMenu.Items.Add(Choice("Save this picture", false, () =>
+            {
+                playback.TakeScreenshot();
+                Flash("Saved to Pictures");
+            }));
+        }
+
+        if (_request?.LocalFilePath is null)
+        {
+            SourcesMenu.Items.Add(new MenuFlyoutSeparator());
+            SourcesMenu.Items.Add(Choice("Something wrong? Try another version", false, () => _ = playback.TryAnotherVersionAsync()));
+        }
+    }
+
+    private void Flash(string text)
+    {
+        FlashText.Text = text;
+        FlashHost.Opacity = 1;
+        _flashTimer.Stop();
+        _flashTimer.Start();
+    }
+
+    /// <summary>The keys every video player has. Returns whether the key was used.</summary>
+    public bool HandleKey(Windows.System.VirtualKey key)
+    {
+        var playback = App.Playback;
+        switch (key)
+        {
+            case Windows.System.VirtualKey.Space:
+            case Windows.System.VirtualKey.K:
+                playback.Toggle();
+                return true;
+            case Windows.System.VirtualKey.Left:
+                playback.Skip(-10);
+                Flash("10 seconds back");
+                return true;
+            case Windows.System.VirtualKey.Right:
+                playback.Skip(10);
+                Flash("10 seconds ahead");
+                return true;
+            case Windows.System.VirtualKey.Up:
+            case Windows.System.VirtualKey.Down:
+                playback.SetVolume(playback.Volume + (key == Windows.System.VirtualKey.Up ? 5 : -5));
+                Flash($"Volume {playback.Volume:0}%");
+                return true;
+            case Windows.System.VirtualKey.N when playback.Current?.NextEpisode is not null:
+                _ = playback.PlayNextAsync();
+                return true;
+            case Windows.System.VirtualKey.S when playback.CurrentSkip is not null:
+                playback.SkipSegment();
+                return true;
+            case Windows.System.VirtualKey.P:
+                OnSmallClick(this, new RoutedEventArgs());
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void OnSkipSegmentClick(object sender, RoutedEventArgs args) => App.Playback.SkipSegment();
+
+    private void OnSmallClick(object sender, RoutedEventArgs args)
+    {
+        if (App.Shell is not { } shell)
+        {
             return;
         }
 
-        foreach (var source in sources)
+        if (_fullScreen)
         {
-            var isCurrent = App.Playback.CurrentSource is { } current &&
-                            string.Equals(current.Id, source.Id, StringComparison.Ordinal);
-            var audio = source.AudioLanguages.Count > 0
-                ? string.Join(", ", source.AudioLanguages)
-                : source.AudioLanguage;
-            var label = string.IsNullOrWhiteSpace(audio)
-                ? $"{source.Name}  \u00B7  {source.QualityLabel}"
-                : $"{source.Name}  \u00B7  {source.QualityLabel}  \u00B7  {audio}";
-            var item = new MenuFlyoutItem
-            {
-                Text = label,
-                Icon = isCurrent ? new FontIcon { Glyph = "\uE73E" } : null,
-            };
-            item.Click += async (_, _) => await App.Playback.SelectSourceAsync(source.Id);
-            SourcesMenu.Items.Add(item);
+            ToggleFullScreen();
         }
 
-        SourcesMenu.Items.Add(new MenuFlyoutSeparator());
-        var again = new MenuFlyoutItem { Text = "Search all sources again", Icon = new FontIcon { Glyph = "\uE72C" } };
-        again.Click += async (_, _) => await App.Playback.PlayAsync(_request!, restart: true);
-        SourcesMenu.Items.Add(again);
+        if (!_small)
+        {
+            _theaterBeforeFullScreen = _theater;
+        }
+
+        shell.ToggleSmall();
+        _small = shell.IsSmall;
+        SetTheater(_small || _theaterBeforeFullScreen);
+        Scroller.VerticalScrollBarVisibility = _small ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        SmallButtonIcon.Glyph = _small ? "\uE740" : "\uE944";
+        ToolTipService.SetToolTip(SmallButton, _small ? "Back to the full window (P)" : "Small window on top (P)");
+        ApplyChromeLayout(ActualWidth);
+        UpdatePlayerHeight();
+        UpdatePlaybackUi();
     }
 
     private void OnTheaterClick(object sender, RoutedEventArgs args)
@@ -689,6 +844,12 @@ public sealed partial class WatchPage : Page
         {
             _theaterBeforeFullScreen = _theater;
             _fullScreen = true;
+            if (_small)
+            {
+                OnSmallClick(this, new RoutedEventArgs());
+                _theaterBeforeFullScreen = _theater;
+            }
+
             shell.ToggleFullScreen();
             SetTheater(true);
             // A scrollbar over the film would give away the window frame.
@@ -748,7 +909,14 @@ public sealed partial class WatchPage : Page
         MuteButton.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
         // Full screen has its own toggle; theater mode would only add a second exit button.
         TheaterButton.Visibility = (_fullScreen || tight) ? Visibility.Collapsed : Visibility.Visible;
-        SourceLabel.Visibility = width < 640 ? Visibility.Collapsed : Visibility.Visible;
+        var full = _small ? Visibility.Collapsed : Visibility.Visible;
+        CaptionsButton.Visibility = full;
+        SourcesButton.Visibility = full;
+        FullScreenButton.Visibility = full;
+        PlayerBackButton.Visibility = full;
+        PlayerTitle.Visibility = full;
+        PlayerEpisode.Opacity = _small ? 0 : 1;
+        SkipSegmentButton.Margin = _small ? new Thickness(0, 0, 12, 84) : new Thickness(0, 0, 24, 112);
 
         AutoplayCard.Width = Math.Max(240, Math.Min(320, width - 32));
         SaveText.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
@@ -769,11 +937,11 @@ public sealed partial class WatchPage : Page
             return;
         }
 
-        if (_fullScreen)
+        if (_fullScreen || _small)
         {
             // Fill the window edge to edge: the app chrome above is gone, so no gap is left
             // for it.
-            PlayerHost.Height = Math.Max(280, ActualHeight);
+            PlayerHost.Height = Math.Max(120, ActualHeight);
             return;
         }
 
@@ -797,36 +965,20 @@ public sealed partial class WatchPage : Page
             : $"Removed \u201C{_request.Title}\u201D from Watch Later.");
     }
 
-    private async void OnDownloadClick(object sender, RoutedEventArgs args)
+    private void OnDownloadClick(object sender, RoutedEventArgs args)
     {
         if (_request is null)
         {
             return;
         }
 
-        DownloadButton.IsEnabled = false;
-        try
-        {
-            await App.Downloads.EnqueueAsync(new DownloadRequest(
-                _request.Identity,
-                _request.Title,
-                _request.EpisodeTitle,
-                _request.PosterPath,
-                _request.BackdropPath));
-            App.Shell?.Note($"Download queued: {_request.DisplayTitle}.");
-        }
-        catch (DownloadException error)
-        {
-            App.Shell?.Note(error.Message, InfoBarSeverity.Warning, "Download");
-        }
-        catch (Exception error)
-        {
-            App.Shell?.Note(ErrorText.Describe(error), InfoBarSeverity.Error, "Download");
-        }
-        finally
-        {
-            DownloadButton.IsEnabled = true;
-        }
+        App.Downloads.Enqueue(new DownloadRequest(
+            _request.Identity,
+            _request.Title,
+            _request.EpisodeTitle,
+            _request.PosterPath,
+            _request.BackdropPath));
+        App.Shell?.Note($"Downloading {_request.DisplayTitle}. It will be in Downloads when it is ready.");
     }
 
     private void OnGoToTitleClick(object sender, RoutedEventArgs args)
@@ -913,6 +1065,13 @@ public sealed partial class WatchPage : Page
         if (App.Shell?.IsFullScreen == true)
         {
             ToggleFullScreen();
+            args.Handled = true;
+            return;
+        }
+
+        if (_small)
+        {
+            OnSmallClick(this, new RoutedEventArgs());
             args.Handled = true;
             return;
         }

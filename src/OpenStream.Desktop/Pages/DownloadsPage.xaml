@@ -65,6 +65,12 @@
                         <TextBlock x:Name="Subtitle" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Click="OnOpenVideoClick" ToolTipService.ToolTip="Play any video on this PC (Ctrl+O)">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE8E5;" FontSize="14" />
+                                <TextBlock Text="Open a video" />
+                            </StackPanel>
+                        </Button>
                         <Button Click="OnOpenFolderClick" ToolTipService.ToolTip="Open the downloads folder">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <FontIcon Glyph="&#xE838;" FontSize="14" />

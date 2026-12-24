@@ -50,8 +50,8 @@ public sealed class TmdbException : Exception
     {
         TmdbException tmdb => tmdb.Message,
         OperationCanceledException => "The request was cancelled.",
-        HttpRequestException => "TMDB could not be reached. Check the connection and try again.",
-        _ => "Something went wrong while talking to TMDB.",
+        HttpRequestException => "Check your internet connection, then try again.",
+        _ => "Something went wrong. Try again in a moment.",
     };
 }
 
@@ -68,6 +68,12 @@ public sealed class TmdbClient
     private readonly SettingsStore _settings;
     private readonly SemaphoreSlim _gate = new(6, 6);
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
+    private static readonly string[] Hosts = ["api.themoviedb.org", "api.tmdb.org"];
+
+    private int _host;
+    private readonly DiskCache _disk = new(DataPaths.MetadataCacheFolder);
+    private readonly ConcurrentDictionary<string, bool> _refreshing = new(StringComparer.Ordinal);
+    private DateTimeOffset _refreshedAt = DateTimeOffset.MinValue;
     private string _apiKey = "";
 
     public TmdbClient(SettingsStore settings)
@@ -76,14 +82,19 @@ public sealed class TmdbClient
         _http = new HttpClient(new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            // One good connection carries every request, so it is worth keeping.
+            PooledConnectionLifetime = TimeSpan.FromHours(1),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(20),
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            ConnectTimeout = TimeSpan.FromSeconds(8),
         })
         {
             BaseAddress = new Uri(BaseUrl),
+            DefaultRequestVersion = HttpVersion.Version20,
             Timeout = TimeSpan.FromSeconds(30),
         };
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("OpenStream/0.1 (Windows; +https://github.com/Ivorisnoob/OpenStream)");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("OpenStream/0.2 (Windows; +https://github.com/Ivorisnoob/OpenStream)");
     }
 
     public string ApiKey => _apiKey;
@@ -99,10 +110,23 @@ public sealed class TmdbClient
         }
 
         _apiKey = normalized;
-        _cache.Clear();
     }
 
-    public void ClearCache() => _cache.Clear();
+    /// <summary>Counts answers that came from an old saved copy. A page that sees it move can
+    /// load again to pick up what the refresh behind it brought.</summary>
+    public int StaleAnswers { get; private set; }
+
+    /// <summary>Asks TMDB again from now on. Saved copies stay as a fallback for when it does
+    /// not answer, so a refresh without a connection never empties a page.</summary>
+    public void Refresh() => _refreshedAt = DateTimeOffset.UtcNow;
+
+    public void ClearCache()
+    {
+        _cache.Clear();
+        _disk.Clear();
+    }
+
+    public void TrimDisk() => _disk.Trim(TimeSpan.FromDays(30), 80L * 1024 * 1024);
 
     // Catalog -------------------------------------------------------------
 
@@ -305,7 +329,7 @@ public sealed class TmdbClient
 
     // Transport -----------------------------------------------------------
 
-    private int CacheHours => Math.Max(0, _settings.Current.MetadataCacheHours);
+    private int CacheHours => Math.Max(1, _settings.Current.MetadataCacheHours);
 
     private async Task<T> GetAsync<T>(
         string path,
@@ -323,30 +347,34 @@ public sealed class TmdbClient
         }
 
         var cacheKey = BuildCacheKey(path, parameters);
-        if (ttl > TimeSpan.Zero && _cache.TryGetValue(cacheKey, out var cached) &&
-            DateTimeOffset.UtcNow - cached.Fetched < ttl &&
-            cached.Value is T fresh)
+        var saved = await FindSavedAsync<T>(cacheKey, cancellation);
+        if (saved is { } known && known.Fetched >= _refreshedAt)
         {
-            return fresh;
+            var age = DateTimeOffset.UtcNow - known.Fetched;
+            if (age < ttl)
+            {
+                return known.Value;
+            }
+
+            // Old but recent enough to show: draw it now and fetch the new one behind it.
+            if (age < TimeSpan.FromDays(7))
+            {
+                StaleAnswers++;
+                RefreshInBackground<T>(path, parameters, cacheKey);
+                return known.Value;
+            }
         }
 
         try
         {
-            var value = await FetchAsync<T>(path, parameters, cancellation);
-            if (ttl > TimeSpan.Zero)
-            {
-                _cache[cacheKey] = new CacheEntry(value!, DateTimeOffset.UtcNow);
-                TrimCache();
-            }
-
-            return value;
+            return await FetchAndSaveAsync<T>(path, parameters, cacheKey, cancellation);
         }
-        catch (Exception error) when (error is TmdbException or HttpRequestException or JsonException)
+        catch (Exception error) when (error is TmdbException or HttpRequestException or JsonException
+                                          || (error is OperationCanceledException && !cancellation.IsCancellationRequested))
         {
-            // A stale answer is better than an empty page when TMDB is briefly unreachable.
-            if (_cache.TryGetValue(cacheKey, out var stale) && stale.Value is T fallback)
+            if (saved is { } fallback)
             {
-                return fallback;
+                return fallback.Value;
             }
 
             throw error is TmdbException
@@ -355,7 +383,78 @@ public sealed class TmdbClient
         }
     }
 
-    private async Task<T> FetchAsync<T>(
+    private async Task<(T Value, DateTimeOffset Fetched)?> FindSavedAsync<T>(string cacheKey, CancellationToken cancellation)
+    {
+        if (_cache.TryGetValue(cacheKey, out var entry) && entry.Value is T value)
+        {
+            return (value, entry.Fetched);
+        }
+
+        // Reading and parsing stay off the window's thread, so a page never stutters.
+        return await Task.Run<(T, DateTimeOffset)?>(async () =>
+        {
+            if (await _disk.ReadTextAsync(cacheKey, cancellation) is not { } file)
+            {
+                return null;
+            }
+
+            try
+            {
+                if (JsonSerializer.Deserialize<T>(file.Text, JsonFile.Api) is not { } parsed)
+                {
+                    return null;
+                }
+
+                _cache[cacheKey] = new CacheEntry(parsed!, file.Fetched);
+                return (parsed, file.Fetched);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }, cancellation);
+    }
+
+    private void RefreshInBackground<T>(string path, Dictionary<string, string> parameters, string cacheKey)
+    {
+        if (!_refreshing.TryAdd(cacheKey, true))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await FetchAndSaveAsync<T>(path, parameters, cacheKey, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // The saved copy is already on screen. The next visit tries again.
+            }
+            finally
+            {
+                _refreshing.TryRemove(cacheKey, out _);
+            }
+        });
+    }
+
+    private async Task<T> FetchAndSaveAsync<T>(
+        string path,
+        Dictionary<string, string> parameters,
+        string cacheKey,
+        CancellationToken cancellation)
+    {
+        var json = await FetchAsync(path, parameters, cancellation).ConfigureAwait(false);
+        var value = JsonSerializer.Deserialize<T>(json, JsonFile.Api)
+            ?? throw new TmdbException("TMDB returned an empty answer.");
+        _cache[cacheKey] = new CacheEntry(value, DateTimeOffset.UtcNow);
+        TrimCache();
+        await _disk.WriteAsync(cacheKey, System.Text.Encoding.UTF8.GetBytes(json));
+        return value;
+    }
+
+    private async Task<string> FetchAsync(
         string path,
         Dictionary<string, string> parameters,
         CancellationToken cancellation)
@@ -387,8 +486,7 @@ public sealed class TmdbClient
 
             var json = await response.Content.ReadAsStringAsync(cancellation);
             response.Dispose();
-            return JsonSerializer.Deserialize<T>(json, JsonFile.Api)
-                ?? throw new TmdbException("TMDB returned an empty answer.");
+            return json;
         }
         finally
         {
@@ -396,26 +494,42 @@ public sealed class TmdbClient
         }
     }
 
+    /// <summary>Some networks reset about half of the connections to TMDB's usual address, so a
+    /// dropped connection is tried again at once at its other official one, and whichever
+    /// answers is kept.</summary>
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         Uri requestUri,
         string key,
         CancellationToken cancellation)
     {
-        for (var attempt = 0; ; attempt++)
+        var busy = 0;
+        for (var attempt = 1; ; attempt++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
+            var host = _host;
+            using var request = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(requestUri) { Host = Hosts[host] }.Uri);
             if (key.StartsWith("eyJ", StringComparison.Ordinal))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             }
 
-            var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
-            if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 2)
+            HttpResponseMessage response;
+            try
+            {
+                response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation);
+            }
+            catch (HttpRequestException) when (attempt < 6)
+            {
+                Interlocked.CompareExchange(ref _host, (host + 1) % Hosts.Length, host);
+                await Task.Delay(attempt < 4 ? 50 : 1000, cancellation);
+                continue;
+            }
+
+            if ((response.StatusCode != HttpStatusCode.TooManyRequests && (int)response.StatusCode < 500) || ++busy > 2)
             {
                 return response;
             }
 
-            var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2);
+            var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(busy);
             response.Dispose();
             await Task.Delay(wait > TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : wait, cancellation);
         }
@@ -461,10 +575,10 @@ public sealed class TmdbClient
 
     private static string DescribeStatus(HttpStatusCode status) => status switch
     {
-        HttpStatusCode.Unauthorized => "TMDB rejected the API key. Add your own key in Settings, under Metadata.",
-        HttpStatusCode.NotFound => "TMDB could not find that title.",
-        HttpStatusCode.TooManyRequests => "TMDB is rate limiting this app. Add your own API key in Settings, or try again shortly.",
-        _ => $"TMDB returned HTTP {(int)status} ({status}).",
+        HttpStatusCode.Unauthorized => "The film catalog refused the key. Add your own in Settings, under Advanced.",
+        HttpStatusCode.NotFound => "That title is not in the catalog any more.",
+        HttpStatusCode.TooManyRequests => "The film catalog is busy. Try again in a moment.",
+        _ => "The film catalog is not answering. Try again in a moment.",
     };
 
     // Mapping -------------------------------------------------------------

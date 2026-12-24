@@ -64,13 +64,12 @@ public sealed class SecondsTextConverter : IValueConverter
 public sealed class RemainingTextConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, string language) =>
-        Format.Remaining(value switch
+        value switch
         {
-            double number => number,
-            float number => number,
-            int number => number,
-            _ => 0,
-        });
+            Core.Models.WatchProgress { IsUpNext: true } => "Next episode",
+            Core.Models.WatchProgress progress => Format.Remaining(progress.RemainingSeconds),
+            _ => "",
+        };
 
     public object ConvertBack(object value, Type targetType, object parameter, string language) => 0d;
 }

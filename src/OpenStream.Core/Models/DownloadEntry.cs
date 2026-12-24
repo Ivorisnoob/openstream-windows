@@ -41,6 +41,12 @@ public sealed class DownloadEntry : INotifyPropertyChanged
 
     public string? BackdropPath { get; set; }
 
+    public string? ImdbId { get; set; }
+
+    public int? Year { get; set; }
+
+    public bool? IsAnime { get; set; }
+
     public string Url { get; set; } = "";
 
     public Dictionary<string, string> Headers { get; set; } = [];
@@ -80,10 +86,10 @@ public sealed class DownloadEntry : INotifyPropertyChanged
         : "Movie";
 
     [JsonIgnore]
-    public string? PosterUrl => TmdbImage.Poster(PosterPath, 342);
+    public string? PosterUrl => TmdbImage.Poster(PosterPath);
 
     [JsonIgnore]
-    public string? BackdropUrl => TmdbImage.Backdrop(BackdropPath, 780);
+    public string? BackdropUrl => TmdbImage.Backdrop(BackdropPath);
 
     [JsonIgnore]
     public bool ShowProgress => State is DownloadState.Downloading or DownloadState.Paused or DownloadState.Failed;
@@ -92,7 +98,7 @@ public sealed class DownloadEntry : INotifyPropertyChanged
     public string StateText => State switch
     {
         DownloadState.Queued => "Waiting to start",
-        DownloadState.Downloading => SizeText,
+        DownloadState.Downloading => TotalBytes > 0 ? SizeText : "Starting",
         DownloadState.Paused => "Paused  \u00B7  " + SizeText,
         DownloadState.Completed => "Ready offline  \u00B7  " + SizeText,
         DownloadState.Failed => string.IsNullOrWhiteSpace(Error) ? "Download failed" : Error,

@@ -45,7 +45,8 @@ public sealed partial class MainWindow : Window
     private readonly WindowPlacementState _placement;
     private CancellationTokenSource? _suggestCancellation;
     private bool _syncingScrubber;
-    private bool _syncingVolume;
+    // True until the saved volume is on the slider, which first reports its own starting value.
+    private bool _syncingVolume = true;
     private bool _miniScrubbing;
     private bool _closing;
     private bool _placementRestored;
@@ -56,6 +57,9 @@ public sealed partial class MainWindow : Window
     private bool _titleRegionsQueued;
     private double _titleScale = 1;
     private string? _currentTag;
+    private readonly TaskbarProgress _taskbar;
+    private RectInt32 _boundsBeforeSmall;
+    private bool _maximizedBeforeSmall;
 
     public MainWindow()
     {
@@ -71,7 +75,16 @@ public sealed partial class MainWindow : Window
 
         _placement = WindowPlacement.Load();
         WindowPlacement.Apply(AppWindow, _placement);
-        WindowSizing.Apply(WinRT.Interop.WindowNative.GetWindowHandle(this), 720, 520);
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        WindowSizing.Apply(handle, 720, 520);
+        App.Playback.UseWindow(handle);
+        _taskbar = new TaskbarProgress(handle);
+        App.Downloads.Changed += () => DispatcherQueue.TryEnqueue(UpdateTaskbar);
+        App.Downloads.Finished += entry => DispatcherQueue.TryEnqueue(() => Note(
+            entry.State == DownloadState.Completed
+                ? $"\u201C{entry.Title}\u201D is ready to watch offline."
+                : $"\u201C{entry.Title}\u201D didn't download. {entry.Error}",
+            entry.State == DownloadState.Completed ? InfoBarSeverity.Success : InfoBarSeverity.Warning));
         if (_placement.Maximized)
         {
             DispatcherQueue.TryEnqueue(() => (AppWindow.Presenter as OverlappedPresenter)?.Maximize());
@@ -119,10 +132,7 @@ public sealed partial class MainWindow : Window
         App.Playback.CurrentChanged += OnPlaybackChanged;
         App.Playback.StateChanged += OnPlaybackChanged;
         App.Playback.PositionChanged += OnPlaybackChanged;
-        App.Playback.SourcesChanged += OnPlaybackChanged;
         App.Playback.AutoplayChanged += OnPlaybackChanged;
-        App.Playback.Failed += message => DispatcherQueue.TryEnqueue(() =>
-            Note(message, InfoBarSeverity.Error, "Playback"));
 
         _syncingVolume = true;
         MiniVolume.Value = App.Settings.Current.Volume;
@@ -171,6 +181,57 @@ public sealed partial class MainWindow : Window
 
     public bool IsFullScreen { get; private set; }
 
+    /// <summary>The film in a small window that stays above every other one.</summary>
+    public bool IsSmall { get; private set; }
+
+    private bool IsImmersive => IsFullScreen || IsSmall;
+
+    public void ToggleSmall()
+    {
+        if (IsSmall)
+        {
+            AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+            IsSmall = false;
+            WindowSizing.Relaxed = false;
+            SmallDragStrip.Visibility = Visibility.Collapsed;
+            SetTitleBar(AppTitleBar);
+            AppWindow.MoveAndResize(_boundsBeforeSmall);
+            if (_maximizedBeforeSmall)
+            {
+                (AppWindow.Presenter as OverlappedPresenter)?.Maximize();
+            }
+
+            ShowChrome();
+            return;
+        }
+
+        if (IsFullScreen)
+        {
+            ExitFullScreen();
+        }
+
+        _maximizedBeforeSmall = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
+        if (_maximizedBeforeSmall)
+        {
+            (AppWindow.Presenter as OverlappedPresenter)?.Restore();
+        }
+
+        _boundsBeforeSmall = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+        IsSmall = true;
+        HideChrome();
+        WindowSizing.Relaxed = true;
+        SmallDragStrip.Visibility = Visibility.Visible;
+        SetTitleBar(SmallDragStrip);
+        AppWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
+
+        var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        var (width, height) = ((int)(480 * scale), (int)(270 * scale));
+        var margin = (int)(20 * scale);
+        AppWindow.MoveAndResize(new RectInt32(
+            area.X + area.Width - width - margin, area.Y + area.Height - height - margin, width, height));
+    }
+
     /// <summary>Full screen is the whole window, so the app's own chrome (title bar, sidebar,
     /// mini player) steps out of the way and comes back exactly as it was. Only the window
     /// presenter changes beyond that: the watch page itself fills the space.</summary>
@@ -188,25 +249,38 @@ public sealed partial class MainWindow : Window
 
     private void EnterFullScreen()
     {
-        _paneOpenBeforeFullScreen = Nav.IsPaneOpen;
+        if (IsSmall)
+        {
+            ToggleSmall();
+        }
+
         IsFullScreen = true;
 
         // Hide before the presenter switch so the reflow is never visible.
+        HideChrome();
+        AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+    }
+
+    private void HideChrome()
+    {
+        _paneOpenBeforeFullScreen = Nav.IsPaneOpen;
         AppTitleBar.Visibility = Visibility.Collapsed;
         Root.RowDefinitions[0].Height = new GridLength(0);
         Nav.IsPaneVisible = false;
         Nav.IsPaneToggleButtonVisible = false;
         StatusRibbon.IsOpen = false;
         UpdatePlayerBar();
-
-        AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
     }
 
     private void ExitFullScreen()
     {
         AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
         IsFullScreen = false;
+        ShowChrome();
+    }
 
+    private void ShowChrome()
+    {
         Root.RowDefinitions[0].Height = new GridLength(32);
         AppTitleBar.Visibility = Visibility.Visible;
         ApplyPaneState();
@@ -224,7 +298,7 @@ public sealed partial class MainWindow : Window
 
         // A page change must never reopen a pane the listener closed. In a narrow window an
         // open pane squeezes the page, and navigating has finished with it.
-        if (!IsFullScreen && !_paneHidden && !IsWidePane() && Nav.IsPaneOpen)
+        if (!IsImmersive && !_paneHidden && !IsWidePane() && Nav.IsPaneOpen)
         {
             Nav.IsPaneOpen = false;
         }
@@ -271,6 +345,7 @@ public sealed partial class MainWindow : Window
         if (page == typeof(BrowsePage)) return "browse";
         if (page == typeof(SearchPage)) return "search";
         if (page == typeof(SavedPage)) return "saved";
+        if (page == typeof(CalendarPage)) return "calendar";
         if (page == typeof(HistoryPage)) return "history";
         if (page == typeof(DownloadsPage)) return "downloads";
         if (page == typeof(SettingsPage)) return "settings";
@@ -282,6 +357,7 @@ public sealed partial class MainWindow : Window
         "Browse" => typeof(BrowsePage),
         "Search" => typeof(SearchPage),
         "Watch Later" => typeof(SavedPage),
+        "Calendar" => typeof(CalendarPage),
         "History" => typeof(HistoryPage),
         "Downloads" => typeof(DownloadsPage),
         "Settings" => typeof(SettingsPage),
@@ -293,6 +369,7 @@ public sealed partial class MainWindow : Window
         "Browse" => "browse",
         "Search" => "search",
         "Watch Later" => "saved",
+        "Calendar" => "calendar",
         "History" => "history",
         "Downloads" => "downloads",
         "Settings" => "settings",
@@ -321,6 +398,9 @@ public sealed partial class MainWindow : Window
                 break;
             case "saved":
                 NavigateTo(typeof(SavedPage), null, "saved");
+                break;
+            case "calendar":
+                NavigateTo(typeof(CalendarPage), null, "calendar");
                 break;
             case "history":
                 NavigateTo(typeof(HistoryPage), null, "history");
@@ -397,7 +477,7 @@ public sealed partial class MainWindow : Window
 
         // While the window is full screen the pane is hidden on purpose; the size change that
         // comes with it must not undo that, and the saved state is restored on the way out.
-        if (IsFullScreen)
+        if (IsImmersive)
         {
             return;
         }
@@ -485,7 +565,7 @@ public sealed partial class MainWindow : Window
     private void OnSpaceInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
-        if (focused is TextBox or PasswordBox or AutoSuggestBox or RichEditBox or ComboBox or Button or ToggleButton or CheckBox or RadioButton or Slider)
+        if (ContentFrame.Content is WatchPage || focused is TextBox or PasswordBox or AutoSuggestBox or RichEditBox or ComboBox or Button or ToggleButton or CheckBox or RadioButton or Slider)
         {
             return;
         }
@@ -504,6 +584,121 @@ public sealed partial class MainWindow : Window
             watch.ToggleFullScreen();
             args.Handled = true;
         }
+    }
+
+    /// <summary>While a film is on the page, the arrow keys and Space belong to it, whichever
+    /// button was clicked last.</summary>
+    private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (ContentFrame.Content is WatchPage watch &&
+            FocusManager.GetFocusedElement(Root.XamlRoot) is not (TextBox or PasswordBox or RichEditBox or ComboBox))
+        {
+            args.Handled = watch.HandleKey(args.Key);
+        }
+    }
+
+    // Files ------------------------------------------------------------------
+
+    private static readonly string[] VideoTypes =
+        [".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".m2ts", ".wmv", ".flv", ".mpg", ".mpeg"];
+
+    private static readonly string[] SubtitleTypes = [".srt", ".vtt", ".ass", ".ssa"];
+
+    /// <summary>Plays the first video among some paths, or adds a subtitle to the film playing.</summary>
+    public void OpenFiles(IEnumerable<string> paths)
+    {
+        foreach (var path in paths.Where(System.IO.File.Exists).Select(System.IO.Path.GetFullPath))
+        {
+            var type = System.IO.Path.GetExtension(path).ToLowerInvariant();
+            if (VideoTypes.Contains(type))
+            {
+                var request = PlaybackRequest.FromFile(path);
+                if (ContentFrame.Content is WatchPage)
+                {
+                    _ = App.Playback.PlayAsync(request);
+                }
+                else
+                {
+                    Navigator.OpenWatch(request);
+                }
+
+                return;
+            }
+
+            if (SubtitleTypes.Contains(type) && App.Playback.HasPicture)
+            {
+                App.Playback.AddSubtitleFile(path);
+                Note("Subtitles added.");
+                return;
+            }
+        }
+    }
+
+    public async Task PickFileAsync(bool subtitles = false)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        foreach (var type in subtitles ? SubtitleTypes : VideoTypes)
+        {
+            picker.FileTypeFilter.Add(type);
+        }
+
+        if (await picker.PickSingleFileAsync() is { } file)
+        {
+            OpenFiles([file.Path]);
+        }
+    }
+
+    private async void OnOpenFileInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await PickFileAsync();
+    }
+
+    private void OnDragOver(object sender, DragEventArgs args)
+    {
+        if (args.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+        {
+            args.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+            args.DragUIOverride.Caption = "Play in OpenStream";
+        }
+    }
+
+    private async void OnDrop(object sender, DragEventArgs args)
+    {
+        try
+        {
+            if (args.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+            {
+                OpenFiles((await args.DataView.GetStorageItemsAsync()).Select(item => item.Path));
+            }
+        }
+        catch (Exception error)
+        {
+            App.WriteError("drop", error);
+        }
+    }
+
+    public void BringToFront()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+        {
+            presenter.Restore();
+        }
+
+        Activate();
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(nint window);
+
+    private void UpdateTaskbar()
+    {
+        var active = App.Downloads.Downloads
+            .Where(entry => entry.State is DownloadState.Downloading or DownloadState.Queued)
+            .ToArray();
+        _taskbar.Show(active.Length == 0 ? null : active.Average(entry => entry.Fraction));
     }
 
     // Search -----------------------------------------------------------------
@@ -607,29 +802,16 @@ public sealed partial class MainWindow : Window
 
         NowPlayingItem.Visibility = Visibility.Visible;
         NowPlayingTitle.Text = current.DisplayTitle;
-        NowPlayingDetail.Text = string.IsNullOrWhiteSpace(current.EpisodeLine) ? "Movie" : current.EpisodeLine;
+        NowPlayingDetail.Text = string.IsNullOrWhiteSpace(current.EpisodeLine) ? (current.IsOwnFile ? "On this PC" : "Movie") : current.EpisodeLine;
 
         MiniTitle.Text = current.Title;
-        MiniEpisode.Text = string.IsNullOrWhiteSpace(current.EpisodeLine) ? "Movie" : current.EpisodeLine;
+        MiniEpisode.Text = string.IsNullOrWhiteSpace(current.EpisodeLine) ? (current.IsOwnFile ? "On this PC" : "Movie") : current.EpisodeLine;
 
-        var state = App.Playback.IsLoading
-            ? "Finding the best source"
-            : App.Playback.IsSeeking
-                ? "Seeking"
-                : App.Playback.IsBuffering
-                    ? "Buffering"
-                    : App.Playback.Error is { Length: > 0 } error
-                        ? error
-                        : App.Playback.CurrentSource is { } source
-                            ? $"{source.ProviderName}  \u00B7  {source.QualityLabel}"
-                            : "";
-
-        if (!App.Playback.IsBusy && App.Playback.Error is null or { Length: 0 })
-        {
-            state = App.Playback.IsPlaying ? "Playing  \u00B7  " + state : "Paused  \u00B7  " + state;
-        }
-
-        MiniState.Text = state;
+        MiniState.Text = App.Playback.Error ??
+                         (App.Playback.BusyText is { Length: > 0 } waiting ? waiting
+                             : App.Playback.IsBusy || App.Playback.IsPlaying ? "" : "Paused");
+        MiniState.Visibility = MiniState.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MiniVideo.Opacity = App.Playback.HasPicture ? 1 : 0;
         MiniPlayPauseIcon.Glyph = App.Playback.IsPlaying ? "\uE769" : "\uE768";
         MiniLoading.IsActive = App.Playback.IsBusy;
         MiniLoading.Visibility = App.Playback.IsBusy ? Visibility.Visible : Visibility.Collapsed;
@@ -659,7 +841,7 @@ public sealed partial class MainWindow : Window
     private void UpdatePlayerBar()
     {
         var onWatchPage = ContentFrame.CurrentSourcePageType == typeof(WatchPage);
-        var show = !IsFullScreen && App.Playback.Current is not null && !onWatchPage;
+        var show = !IsImmersive && App.Playback.Current is not null && !onWatchPage;
         PlayerBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
 
         if (show)
@@ -937,8 +1119,8 @@ public sealed partial class MainWindow : Window
 
     private void SavePlacement()
     {
-        // Full-screen bounds are not a window placement worth restoring at launch.
-        if (IsFullScreen)
+        // Neither of these is a window placement worth restoring at launch.
+        if (IsImmersive)
         {
             return;
         }
@@ -959,7 +1141,7 @@ public sealed partial class MainWindow : Window
             SavePlacement();
             App.Playback.Dispose();
             App.Downloads.Dispose();
-            App.Vidking.Dispose();
+            App.Streams.Dispose();
         }
         catch (Exception error)
         {

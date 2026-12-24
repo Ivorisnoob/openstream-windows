@@ -123,13 +123,6 @@
                     </Button>
                 </Grid>
 
-                <InfoBar
-                    x:Name="WarningBar"
-                    IsOpen="False"
-                    IsClosable="True"
-                    Severity="Warning"
-                    Title="Some rows could not load" />
-
                 <Grid
                     x:Name="HeroHost"
                     Height="400"

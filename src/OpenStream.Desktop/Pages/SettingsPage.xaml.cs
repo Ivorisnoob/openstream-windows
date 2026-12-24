@@ -38,7 +38,7 @@ public sealed partial class SettingsPage : Page
 
         LoadSettings();
         BuildSources();
-        VersionText.Text = "Version " + (typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0.1.0");
+        VersionText.Text = "Version " + (typeof(App).Assembly.GetName().Version?.ToString(3) ?? "");
         ApplyFilter();
         ApplyRowLayout(ActualWidth, force: true);
         _loaded = true;
@@ -195,6 +195,10 @@ public sealed partial class SettingsPage : Page
         SelectByTag(AudioLanguageBox, settings.PreferredAudioLanguage);
 
         AutoplaySwitch.IsOn = settings.AutoplayNext;
+        SkipSwitch.IsOn = settings.ShowSkipButton;
+        SubtitlesSwitch.IsOn = settings.SubtitlesOn;
+        HardwareSwitch.IsOn = settings.HardwareDecoding;
+        SelectByTag(SubtitleSizeBox, settings.SubtitleScale.ToString(System.Globalization.CultureInfo.InvariantCulture));
         HistorySwitch.IsOn = settings.SaveHistory;
         ContinueSwitch.IsOn = settings.ShowContinueWatching;
 
@@ -263,7 +267,7 @@ public sealed partial class SettingsPage : Page
         var tag = SelectedTag(LanguageBox) ?? "en-US";
         App.Settings.Update(settings => settings.Language = tag);
         App.Tmdb.ClearCache();
-        ShowNotice("Language saved. Refresh Home to see the new language.");
+        ShowNotice("Language saved.");
     }
 
     private void OnRegionChanged(object sender, SelectionChangedEventArgs args)
@@ -276,7 +280,7 @@ public sealed partial class SettingsPage : Page
         var tag = SelectedTag(RegionBox) ?? "US";
         App.Settings.Update(settings => settings.Region = tag);
         App.Tmdb.ClearCache();
-        ShowNotice("Region saved. Refresh Home to update the rows.");
+        ShowNotice("Region saved.");
     }
 
     private void OnQualityChanged(object sender, SelectionChangedEventArgs args)
@@ -290,7 +294,7 @@ public sealed partial class SettingsPage : Page
         if (int.TryParse(tag, out var cap))
         {
             App.Settings.Update(settings => settings.StreamQualityCap = cap);
-            ShowNotice(cap == 0 ? "The player will pick the tallest source." : $"The player will stay at or below {cap}p.");
+            ShowNotice(cap == 0 ? "Films play in the best picture available." : $"Films play in up to {StreamQuality.Label(cap)}.");
         }
     }
 
@@ -314,6 +318,122 @@ public sealed partial class SettingsPage : Page
 
         var tag = SelectedTag(AudioLanguageBox) ?? "English";
         App.Settings.Update(settings => settings.PreferredAudioLanguage = tag);
+    }
+
+    private void OnSkipToggled(object sender, RoutedEventArgs args)
+    {
+        if (!_loading)
+        {
+            App.Settings.Update(settings => settings.ShowSkipButton = SkipSwitch.IsOn);
+        }
+    }
+
+    private void OnSubtitlesToggled(object sender, RoutedEventArgs args)
+    {
+        if (!_loading)
+        {
+            App.Settings.Update(settings => settings.SubtitlesOn = SubtitlesSwitch.IsOn);
+        }
+    }
+
+    private void OnSubtitleSizeChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!_loading && double.TryParse(
+                SelectedTag(SubtitleSizeBox), System.Globalization.CultureInfo.InvariantCulture, out var scale))
+        {
+            App.Playback.SetSubtitleScale(scale);
+        }
+    }
+
+    private void OnHardwareToggled(object sender, RoutedEventArgs args)
+    {
+        if (!_loading)
+        {
+            App.Settings.Update(settings => settings.HardwareDecoding = HardwareSwitch.IsOn);
+            App.Playback.SetHardwareDecoding(HardwareSwitch.IsOn);
+        }
+    }
+
+    private async void OnBackupClick(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileSavePicker
+            {
+                SuggestedFileName = $"OpenStream backup {DateTime.Now:yyyy-MM-dd}",
+            };
+            picker.FileTypeChoices.Add("OpenStream backup", [".json"]);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Shell));
+            if (await picker.PickSaveFileAsync() is { } file)
+            {
+                // Written directly: a backup that failed must say so.
+                await System.IO.File.WriteAllTextAsync(
+                    file.Path, System.Text.Json.JsonSerializer.Serialize(App.Library.Export(), JsonFile.Stored));
+                ShowNotice("Backup saved.");
+            }
+        }
+        catch (Exception error)
+        {
+            App.WriteError("backup", error);
+            ShowNotice("The backup couldn't be saved there. Try another folder.", InfoBarSeverity.Warning);
+        }
+    }
+
+    private async void OnRestoreClick(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileOpenPicker();
+            picker.FileTypeFilter.Add(".json");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Shell));
+            if (await picker.PickSingleFileAsync() is not { } file)
+            {
+                return;
+            }
+
+            var backup = LibraryBackup.Parse(await System.IO.File.ReadAllTextAsync(file.Path));
+            if (backup is null)
+            {
+                ShowNotice("That file isn't an OpenStream backup.", InfoBarSeverity.Warning);
+                return;
+            }
+
+            App.Library.Import(backup);
+            ShowNotice("Backup added to your library. Nothing you had was removed.");
+        }
+        catch (Exception error)
+        {
+            App.WriteError("restore", error);
+            ShowNotice("That file couldn't be read.", InfoBarSeverity.Warning);
+        }
+    }
+
+    private async void OnAddAddonClick(object sender, RoutedEventArgs args)
+    {
+        AddAddonButton.IsEnabled = false;
+        try
+        {
+            var addon = await AddonInstaller.ReadAsync(AddonBox.Text);
+            if (App.Settings.Current.CustomAddons.Any(item => item.Url.Equals(addon.Url, StringComparison.OrdinalIgnoreCase)))
+            {
+                ShowNotice("You already have that one.", InfoBarSeverity.Informational);
+                return;
+            }
+
+            App.Settings.Update(settings => settings.CustomAddons.Add(addon));
+            App.Finder.Clear();
+            AddonBox.Text = "";
+            BuildSources();
+            ShowNotice($"{addon.Name} added.");
+        }
+        catch (InvalidOperationException error)
+        {
+            ShowNotice(error.Message, InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            AddAddonButton.IsEnabled = true;
+        }
     }
 
     private void OnAutoplayToggled(object sender, RoutedEventArgs args)
@@ -351,29 +471,15 @@ public sealed partial class SettingsPage : Page
 
     private void UpdateApiKeyStatus()
     {
-        switch (App.ApiKeySource)
+        ApiKeyStatus.Text = App.ApiKeySource switch
         {
-            case "Environment":
-                ApiKeyStatus.Text = "Set by TMDB_API_KEY in the environment.";
-                RemoveKeyButton.IsEnabled = false;
-                SaveKeyButton.IsEnabled = false;
-                break;
-            case "local.properties":
-                ApiKeyStatus.Text = "Using the key in the OpenStream repo's local.properties.";
-                RemoveKeyButton.IsEnabled = false;
-                SaveKeyButton.IsEnabled = true;
-                break;
-            case "Credential Manager":
-                ApiKeyStatus.Text = "A custom key is saved in Windows Credential Manager.";
-                RemoveKeyButton.IsEnabled = true;
-                SaveKeyButton.IsEnabled = true;
-                break;
-            default:
-                ApiKeyStatus.Text = "Using TMDB's shared demo key. It is heavily rate limited.";
-                RemoveKeyButton.IsEnabled = false;
-                SaveKeyButton.IsEnabled = true;
-                break;
-        }
+            "Environment" => "Using the key set for this PC (TMDB_API_KEY).",
+            "Credential Manager" => "Using your own key.",
+            "Built in" or "local.properties" => "Using the key that comes with OpenStream.",
+            _ => "This copy was built without a key. Add your own to see films.",
+        };
+        RemoveKeyButton.IsEnabled = App.ApiKeySource == "Credential Manager";
+        SaveKeyButton.IsEnabled = App.ApiKeySource != "Environment";
     }
 
     private async void OnSaveKeyClick(object sender, RoutedEventArgs args)
@@ -390,8 +496,8 @@ public sealed partial class SettingsPage : Page
         App.Tmdb.ClearCache();
         UpdateApiKeyStatus();
         ShowNotice(saved
-            ? "API key saved in Windows Credential Manager."
-            : "The key is in use for this session, but Windows refused to store it.", saved ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            ? "Your key is saved."
+            : "Your key works until you close OpenStream. Windows would not save it.", saved ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
         await Task.CompletedTask;
     }
 
@@ -400,7 +506,7 @@ public sealed partial class SettingsPage : Page
         App.ClearApiKey();
         App.Tmdb.ClearCache();
         UpdateApiKeyStatus();
-        ShowNotice("Custom key removed. The shared demo key is in use.", InfoBarSeverity.Informational);
+        ShowNotice("Your key is removed. OpenStream uses its own again.", InfoBarSeverity.Informational);
     }
 
     private async void OnGetKeyClick(object sender, RoutedEventArgs args) =>
@@ -410,8 +516,10 @@ public sealed partial class SettingsPage : Page
     {
         _buildingSources = true;
         SourcesPanel.Children.Clear();
-        var providers = App.Catalog.ProviderInfos(App.Settings.Current.DisabledSources);
-        if (providers.Count == 0)
+        var providers = App.Catalog.ProviderInfos(App.Settings.Current)
+            .Where(provider => provider.Available)
+            .ToArray();
+        if (providers.Length == 0)
         {
             SourcesPanel.Children.Add(new TextBlock
             {
@@ -423,7 +531,7 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
-        for (var index = 0; index < providers.Count; index++)
+        for (var index = 0; index < providers.Length; index++)
         {
             var provider = providers[index];
             var row = new Grid
@@ -451,23 +559,6 @@ public sealed partial class SettingsPage : Page
                 });
             }
 
-            var engine = provider.EngineType switch
-            {
-                "vidking-direct" => "Videasy direct",
-                "stremio" => "Stremio add-on",
-                "anikoto" => "AniKoto",
-                "web-embed" => "Web player",
-                _ => provider.EngineType,
-            };
-            var detail = provider.Available
-                ? $"{engine}  \u00B7  {provider.Language ?? "Multi"}"
-                : "Not available on Windows yet";
-            text.Children.Add(new TextBlock
-            {
-                Text = detail,
-                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
-            });
             row.Children.Add(text);
 
             var toggle = new ToggleSwitch
@@ -479,11 +570,19 @@ public sealed partial class SettingsPage : Page
                 VerticalAlignment = VerticalAlignment.Center,
             };
             toggle.Toggled += OnSourceToggled;
-            Grid.SetColumn(toggle, 1);
-            row.Children.Add(toggle);
+            FrameworkElement control = toggle;
+            if (provider.IsCustom)
+            {
+                var remove = new Button { Content = "Remove", Tag = provider.Id };
+                remove.Click += OnRemoveAddonClick;
+                control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { remove, toggle } };
+            }
+
+            Grid.SetColumn(control, 1);
+            row.Children.Add(control);
             SourcesPanel.Children.Add(row);
 
-            if (index < providers.Count - 1)
+            if (index < providers.Length - 1)
             {
                 SourcesPanel.Children.Add(new Border
                 {
@@ -504,19 +603,22 @@ public sealed partial class SettingsPage : Page
 
         App.Settings.Update(settings =>
         {
-            settings.DisabledSources ??= [];
-            var disabled = settings.DisabledSources;
-            if (toggle.IsOn)
-            {
-                disabled.RemoveAll(item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
-            }
-            else if (!disabled.Contains(id, StringComparer.OrdinalIgnoreCase))
-            {
-                disabled.Add(id);
-            }
+            // A source is on by default or not, so both lists have to follow the switch.
+            settings.DisabledSources.RemoveAll(item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
+            settings.EnabledSources.RemoveAll(item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
+            (toggle.IsOn ? settings.EnabledSources : settings.DisabledSources).Add(id);
         });
+        App.Finder.Clear();
+    }
 
-        ShowNotice(toggle.IsOn ? "Source enabled." : "Source disabled.", InfoBarSeverity.Informational);
+    private void OnRemoveAddonClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { Tag: string id })
+        {
+            App.Settings.Update(settings => settings.CustomAddons.RemoveAll(item => item.Id == id));
+            App.Finder.Clear();
+            BuildSources();
+        }
     }
 
     private void OnSettingsSearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
@@ -597,7 +699,9 @@ public sealed partial class SettingsPage : Page
     private void OnClearCacheClick(object sender, RoutedEventArgs args)
     {
         App.Tmdb.ClearCache();
-        ShowNotice("Metadata cache cleared.");
+        App.Images.Clear();
+        Art.Forget();
+        ShowNotice("Cleared.");
     }
 
     private void OnClearDownloadsClick(object sender, RoutedEventArgs args)

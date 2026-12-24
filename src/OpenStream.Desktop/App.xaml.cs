@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using Microsoft.UI.Xaml;
 using OpenStream.Core.Services;
 using OpenStream.Helpers;
@@ -17,6 +18,12 @@ public partial class App : Application
 
     public App()
     {
+        var arguments = Environment.GetCommandLineArgs()[1..];
+        if (!SingleInstance.TryClaim(arguments))
+        {
+            Environment.Exit(0);
+        }
+
         InitializeComponent();
 
         DataPaths.EnsureCreated();
@@ -26,12 +33,18 @@ public partial class App : Application
         (ApiKey, ApiKeySource) = ResolveApiKey();
         Tmdb.Configure(ApiKey);
         Catalog = new ExtensionCatalog();
-        Vidking = new VidkingDirectApi();
-        Streams = new StreamResolver(Catalog, Vidking);
+        Streams = new StreamResolver(Catalog, Settings);
+        Finder = new StreamFinder(Streams.ResolveAsync, Streams.Probe.CheckAsync);
         Home = new HomeFeedBuilder(Tmdb);
         Downloads = new DownloadManager(Settings, Streams);
 
-        UnhandledException += (_, args) => WriteError("unhandled", args.Exception);
+        UnhandledException += (_, args) =>
+        {
+            // A handler that failed is logged and the film keeps playing.
+            WriteError("unhandled", args.Exception);
+            args.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) => args.SetObserved();
         DebugSettings.XamlResourceReferenceFailed += (_, args) => WriteError("resource", new Exception(args.Message));
         DebugSettings.BindingFailed += (_, args) => System.Diagnostics.Debug.WriteLine(args.Message);
     }
@@ -46,9 +59,11 @@ public partial class App : Application
 
     public static ExtensionCatalog Catalog { get; private set; } = null!;
 
-    public static VidkingDirectApi Vidking { get; private set; } = null!;
+    public static ImageCache Images { get; } = new();
 
     public static StreamResolver Streams { get; private set; } = null!;
+
+    public static StreamFinder Finder { get; private set; } = null!;
 
     public static HomeFeedBuilder Home { get; private set; } = null!;
 
@@ -66,11 +81,42 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        Playback = new PlaybackService(Settings, Library, Streams);
-        Shell = new MainWindow();
+        try
+        {
+            Playback = new PlaybackService(Settings, Library, Finder, Streams.Probe, Tmdb)
+            {
+                FindDownload = key => Downloads.Find(key) is { State: Core.Models.DownloadState.Completed } entry &&
+                                      File.Exists(entry.FilePath) ? entry.FilePath : null,
+            };
+            Shell = new MainWindow();
+        }
+        catch (Exception error)
+        {
+            // Without this the app would vanish without a word.
+            WriteError("start", error);
+            MessageBox(0, "OpenStream couldn't start. Install it again to repair it.", "OpenStream", 0x10);
+            Environment.Exit(1);
+            return;
+        }
+
         Shell.Activate();
         ShellChrome.ApplyTheme();
+        Shell.OpenFiles(Environment.GetCommandLineArgs()[1..]);
+        SingleInstance.Listen(files => Shell?.DispatcherQueue.TryEnqueue(() =>
+        {
+            Shell?.BringToFront();
+            Shell?.OpenFiles(files);
+        }));
+        _ = Task.Run(() =>
+        {
+            Tmdb.TrimDisk();
+            Images.Trim();
+            SubtitleService.ClearTemporaryFiles();
+        });
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "MessageBoxW")]
+    private static extern int MessageBox(nint window, string text, string caption, uint type);
 
     internal static void ForgetShell(MainWindow window)
     {
@@ -115,6 +161,13 @@ public partial class App : Application
         if (!string.IsNullOrWhiteSpace(saved))
         {
             return (saved, "Credential Manager");
+        }
+
+        var builtIn = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(item => item.Key == "TmdbKey")?.Value;
+        if (!string.IsNullOrWhiteSpace(builtIn))
+        {
+            return (builtIn, "Built in");
         }
 
         // While the desktop build lives in the OpenStream repo, reuse the Android key so the

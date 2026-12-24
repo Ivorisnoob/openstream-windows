@@ -72,7 +72,7 @@ public sealed partial class DownloadsPage : Page
         {
             EmptyState.ShowEmpty(
                 "No downloads yet",
-                "Open a title and press Download to keep it on this PC. Direct file sources work best; adaptive-only streams cannot be downloaded yet.",
+                "Open a title and press Download to keep it on this PC and watch it without internet.",
                 "\uE896",
                 "Browse Home",
                 () => Navigator.Go(typeof(HomePage)));
@@ -119,6 +119,14 @@ public sealed partial class DownloadsPage : Page
     {
         App.Downloads.ClearCompleted();
         App.Shell?.Note("Finished downloads cleared.");
+    }
+
+    private async void OnOpenVideoClick(object sender, RoutedEventArgs args)
+    {
+        if (App.Shell is { } shell)
+        {
+            await shell.PickFileAsync();
+        }
     }
 
     private void OnOpenFolderClick(object sender, RoutedEventArgs args)

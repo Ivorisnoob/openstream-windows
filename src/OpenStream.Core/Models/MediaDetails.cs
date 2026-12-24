@@ -71,7 +71,7 @@ public sealed record MediaDetails
         : "";
 
     [JsonIgnore]
-    public string? PosterUrl => TmdbImage.Poster(PosterPath, 780);
+    public string? PosterUrl => TmdbImage.Poster(PosterPath);
 
     [JsonIgnore]
     public string? BackdropUrl => TmdbImage.Backdrop(BackdropPath, 1280);
@@ -163,7 +163,7 @@ public sealed record Season
     public string EpisodeCountText => EpisodeCount == 1 ? "1 episode" : $"{EpisodeCount} episodes";
 
     [JsonIgnore]
-    public string? PosterUrl => TmdbImage.Poster(PosterPath, 342);
+    public string? PosterUrl => TmdbImage.Poster(PosterPath);
 }
 
 public sealed record Episode

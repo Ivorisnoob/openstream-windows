@@ -45,6 +45,9 @@ internal static class WindowSizing
     private static int _minWidth;
     private static int _minHeight;
 
+    /// <summary>The small always-on-top window may go below the usual minimum.</summary>
+    public static bool Relaxed { get; set; }
+
     /// <summary>The smallest the window may be dragged, in device-independent pixels.</summary>
     public static void Apply(nint hwnd, int minWidthDip, int minHeightDip)
     {
@@ -61,7 +64,7 @@ internal static class WindowSizing
 
     private static nint OnMessage(nint hwnd, uint msg, nint wParam, nint lParam)
     {
-        if (msg == WM_GETMINMAXINFO)
+        if (msg == WM_GETMINMAXINFO && !Relaxed)
         {
             var scale = GetDpiForWindow(hwnd) / 96.0;
             var info = Marshal.PtrToStructure<MINMAXINFO>(lParam);

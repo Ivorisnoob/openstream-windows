@@ -7,6 +7,9 @@ namespace OpenStream.Core.Models;
 /// <summary>One title as it appears on a shelf, in a search result or in a list.</summary>
 public sealed record MediaItem
 {
+    /// <summary>What a screen reader says for a card.</summary>
+    public override string ToString() => Title;
+
     public int Id { get; init; }
 
     public MediaKind Kind { get; init; } = MediaKind.Tv;

@@ -22,7 +22,7 @@ public sealed class HomeFeedBuilder(TmdbClient tmdb)
     {
         if (forceRefresh)
         {
-            tmdb.ClearCache();
+            tmdb.Refresh();
         }
 
         var warnings = new System.Collections.Concurrent.ConcurrentBag<string>();
@@ -64,7 +64,7 @@ public sealed class HomeFeedBuilder(TmdbClient tmdb)
             {
                 Key = "new-episodes",
                 Title = "New episodes this week",
-                Strapline = "Fresh from the shows you follow",
+                Strapline = "On the air right now",
                 Style = ShelfStyle.Landscape,
                 Items = newEpisodes,
             });

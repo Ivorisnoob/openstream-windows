@@ -41,7 +41,10 @@ public sealed class PlaybackRequest
 
     public IReadOnlyList<PlayableEpisode> Episodes { get; init; } = [];
 
-    public string Key => MediaKey.Of(Kind, TmdbId, Season, Episode);
+    /// <summary>The viewer's own video, unknown to the catalog.</summary>
+    public bool IsOwnFile => TmdbId <= 0;
+
+    public string Key => TmdbId > 0 ? MediaKey.Of(Kind, TmdbId, Season, Episode) : "file:" + LocalFilePath;
 
     public string EpisodeLine => Kind == MediaKind.Tv && Season > 0
         ? string.IsNullOrWhiteSpace(EpisodeTitle)
@@ -63,6 +66,76 @@ public sealed class PlaybackRequest
         IsAnime = IsAnime,
         Season = Season,
         Episode = Episode,
+    };
+
+    /// <summary>This request with what the catalog knows filled in. The key never changes.</summary>
+    public PlaybackRequest Completed(MediaDetails details, Season? season) => new()
+    {
+        Kind = Kind,
+        TmdbId = TmdbId,
+        Title = Title.Length > 0 ? Title : details.Title,
+        EpisodeTitle = EpisodeTitle ?? season?.Episodes.FirstOrDefault(item => item.EpisodeNumber == Episode)?.Name,
+        Season = Season,
+        Episode = Episode,
+        PosterPath = PosterPath ?? details.PosterPath,
+        BackdropPath = BackdropPath ?? details.BackdropPath,
+        Overview = Overview ?? season?.Episodes.FirstOrDefault(item => item.EpisodeNumber == Episode)?.Overview ?? details.Overview,
+        ImdbId = ImdbId ?? details.ImdbId,
+        IsAnime = IsAnime ?? IsAnimation(details),
+        Year = Year ?? details.Year,
+        RuntimeMinutes = RuntimeMinutes ?? details.RuntimeMinutes,
+        StartSeconds = StartSeconds,
+        LocalFilePath = LocalFilePath,
+        Episodes = Episodes.Count > 0 ? Episodes : Run(season),
+    };
+
+    /// <summary>The same title, from a file on this PC.</summary>
+    public PlaybackRequest FromDisk(string path) => new()
+    {
+        Kind = Kind,
+        TmdbId = TmdbId,
+        Title = Title,
+        EpisodeTitle = EpisodeTitle,
+        Season = Season,
+        Episode = Episode,
+        PosterPath = PosterPath,
+        BackdropPath = BackdropPath,
+        Overview = Overview,
+        ImdbId = ImdbId,
+        IsAnime = IsAnime,
+        Year = Year,
+        RuntimeMinutes = RuntimeMinutes,
+        StartSeconds = StartSeconds,
+        LocalFilePath = path,
+        Episodes = Episodes,
+    };
+
+    /// <summary>The episodes of a season that have aired, in order.</summary>
+    public static IReadOnlyList<PlayableEpisode> Run(Season? season) => season?.Episodes
+        .Where(episode => episode.AirDate is null || episode.AirDate <= DateOnly.FromDateTime(DateTime.Today))
+        .Select(episode => new PlayableEpisode(
+            season.SeasonNumber, episode.EpisodeNumber, episode.Name, episode.StillPath, episode.RuntimeMinutes))
+        .ToArray() ?? [];
+
+    public WatchProgress ToProgress() => new()
+    {
+        Key = Key,
+        Kind = Kind,
+        TmdbId = TmdbId,
+        Season = Season,
+        Episode = Episode,
+        Title = Title,
+        EpisodeTitle = EpisodeTitle,
+        PosterPath = PosterPath,
+        BackdropPath = BackdropPath,
+    };
+
+    /// <summary>A video on this PC that has nothing to do with the catalog.</summary>
+    public static PlaybackRequest FromFile(string path) => new()
+    {
+        Kind = MediaKind.Movie,
+        Title = Path.GetFileNameWithoutExtension(path),
+        LocalFilePath = path,
     };
 
     public PlaybackRequest ForEpisode(PlayableEpisode episode, double startSeconds = 0) => new()

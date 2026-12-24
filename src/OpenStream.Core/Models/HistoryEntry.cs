@@ -52,8 +52,8 @@ public sealed class HistoryEntry
         : "Movie";
 
     [JsonIgnore]
-    public string? PosterUrl => TmdbImage.Poster(PosterPath, 342);
+    public string? PosterUrl => TmdbImage.Poster(PosterPath);
 
     [JsonIgnore]
-    public string? BackdropUrl => TmdbImage.Backdrop(BackdropPath, 780);
+    public string? BackdropUrl => TmdbImage.Backdrop(BackdropPath);
 }

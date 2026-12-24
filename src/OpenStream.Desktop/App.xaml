@@ -197,7 +197,7 @@
                                      running underneath the remaining time. -->
                                 <TextBlock
                                     Grid.Column="1"
-                                    Text="{Binding RemainingSeconds, Converter={StaticResource RemainingText}}"
+                                    Text="{Binding Converter={StaticResource RemainingText}}"
                                     Foreground="#CCFFFFFF"
                                     Style="{ThemeResource CaptionTextBlockStyle}"
                                     VerticalAlignment="Bottom" />

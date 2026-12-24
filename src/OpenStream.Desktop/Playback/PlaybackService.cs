@@ -1,125 +1,171 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Controls;
 using OpenStream.Core.Models;
 using OpenStream.Core.Services;
-using Windows.Media.Core;
-using Windows.Media.Playback;
-using Windows.Media.Streaming.Adaptive;
-using Windows.Storage.Streams;
+using Windows.Media;
 
 namespace OpenStream.Playback;
 
 /// <summary>
-/// One MediaPlayer for the whole app. The watch page and the mini bar attach to it; leaving
-/// the page never stops the film. Progress, next episode and source switching live here so
-/// every surface agrees about what is playing.
+/// One player for the whole app. The watch page and the small player show the same picture, and
+/// leaving the page never stops the film. When a stream fails, the next one takes over at the same
+/// position; an error is only shown once nothing is left to try.
 /// </summary>
 public sealed class PlaybackService : IDisposable
 {
+    private const int LoadSeconds = 25;
+
     private readonly SettingsStore _settings;
     private readonly LibraryStore _library;
-    private readonly StreamResolver _resolver;
+    private readonly StreamFinder _finder;
+    private readonly TmdbClient _tmdb;
+    private readonly StreamProbe _probe;
+    private readonly SubtitleService _subtitleService = new();
+    private readonly SkipTimes _skipTimes;
+    private readonly RemoteFiles _files = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RemoteFile> _served = new();
     private readonly DispatcherQueue _dispatcher;
-    private readonly MediaPlayer _player;
     private readonly DispatcherQueueTimer _ticker;
     private readonly DispatcherQueueTimer _autoplayTimer;
-    private readonly DispatcherQueueTimer _volumeSaveTimer;
-    private readonly DispatcherQueueTimer _seekSettleTimer;
+    private readonly DispatcherQueueTimer _saveVolumeTimer;
+    private readonly DispatcherQueueTimer _loadTimer;
+    private readonly DispatcherQueueTimer _sleepTimer;
+    private readonly MpvPlayer _player;
+    private readonly HashSet<string> _tried = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _subtitleFiles = new(StringComparer.Ordinal);
 
-    private MediaPlayerElement? _host;
-    private CancellationTokenSource? _resolutionCancellation;
-    private Windows.Web.Http.HttpClient? _adaptiveHttp;
-    private MediaPlaybackItem? _playbackItem;
-    private SubtitleTrack? _selectedSubtitle;
-    private PlayableEpisode? _autoplayNext;
-    private double _pendingStart;
-    private bool _fallbackTried;
+    private DateTimeOffset _loadStarted;
+    private DateTimeOffset _lastRetry;
+    private bool _offline;
+    private bool _picture;
+    private MediaKeys? _keys;
+    private VideoSurface? _host;
+    private nint _swapChain;
+    private CancellationTokenSource _session = new();
+    private StreamSearch? _search;
+    private string? _loadingUrl;
+    private double _position;
+    private double _duration;
+    private bool _paused;
+    private bool _buffering;
+    private bool _seeking;
+    private bool _seekable;
+    private bool _loaded;
+    private bool _displayHeld;
+    private bool _nextWarmed;
+    private bool _advancing;
     private bool _disposed;
-    private bool _isBuffering;
-    private bool _isSeeking;
-    private bool _audioPreferenceApplied;
+    private int _retries;
+    private int? _exactHeight;
     private double _lastSavedPosition;
+    private double _movedPosition;
+    private DateTimeOffset _movedAt;
+    private bool _soundRestarted;
     private DateTimeOffset _lastSavedAt;
-    private IReadOnlyList<AudioTrackChoice> _audioTracks = [];
+    private IReadOnlyList<Track> _tracks = [];
+    private IReadOnlyList<(string? Title, double Start)> _chapters = [];
+    private IReadOnlyList<SkipSegment> _segments = [];
+    private IReadOnlyList<SubtitleTrack> _online = [];
+    private string? _subtitleId;
+    private bool _subtitleChosen;
 
-    /// <summary>Subtitle files are fetched here, not by the player: provider URLs need their
-    /// Referer/Origin headers, which TimedTextSource cannot send.</summary>
-    private readonly HttpClient _subtitleHttp = new(new HttpClientHandler
-    {
-        AutomaticDecompression = DecompressionMethods.All,
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(15),
-    };
-
-    private readonly List<InMemoryRandomAccessStream> _subtitleStreams = [];
-    private readonly Dictionary<string, List<TimedMetadataTrack>> _resolvedSubtitles =
-        new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _attachedSubtitles = new(StringComparer.OrdinalIgnoreCase);
-
-    public PlaybackService(SettingsStore settings, LibraryStore library, StreamResolver resolver)
+    public PlaybackService(
+        SettingsStore settings,
+        LibraryStore library,
+        StreamFinder finder,
+        StreamProbe probe,
+        TmdbClient tmdb)
     {
         _settings = settings;
         _library = library;
-        _resolver = resolver;
+        _finder = finder;
+        _probe = probe;
+        _tmdb = tmdb;
+        _skipTimes = new SkipTimes(tmdb);
         _dispatcher = DispatcherQueue.GetForCurrentThread()
             ?? throw new InvalidOperationException("Playback needs a UI dispatcher.");
 
-        _player = new MediaPlayer
+        var current = settings.Current;
+        Volume = current.Volume;
+        IsMuted = current.Muted;
+        _player = new MpvPlayer(new Dictionary<string, string>
         {
-            AutoPlay = true,
-            AudioCategory = MediaPlayerAudioCategory.Media,
-            Volume = Math.Clamp(settings.Current.Volume / 100, 0, 1),
-            IsMuted = settings.Current.Muted,
-        };
-        _player.MediaOpened += OnMediaOpened;
-        _player.MediaEnded += OnMediaEnded;
-        _player.MediaFailed += OnMediaFailed;
-        _player.PlaybackSession.PlaybackStateChanged += OnPlaybackStateChanged;
-        _player.PlaybackSession.BufferingStarted += OnBufferingStarted;
-        _player.PlaybackSession.BufferingEnded += OnBufferingEnded;
+            ["config"] = "no",
+            ["terminal"] = "no",
+            ["idle"] = "yes",
+            ["force-window"] = "yes",
+            ["vo"] = "gpu-next",
+            ["gpu-api"] = "d3d11",
+            ["gpu-context"] = "d3d11",
+            ["d3d11-output-mode"] = "composition",
+            ["d3d11-composition-size"] = "1280x720",
+            // XAML composes in standard range, so HDR films are tone mapped here.
+            ["target-colorspace-hint"] = "no",
+            ["hwdec"] = current.HardwareDecoding ? "auto-safe" : "no",
+            ["osc"] = "no",
+            ["osd-level"] = "0",
+            ["input-default-bindings"] = "no",
+            ["input-media-keys"] = "no",
+            ["media-controls"] = "no",
+            // Links come from strangers: no helper programs, no scripts, no local files.
+            ["ytdl"] = "no",
+            ["load-scripts"] = "no",
+            ["load-unsafe-playlists"] = "no",
+            ["sub-auto"] = "no",
+            ["audio-file-auto"] = "no",
+            ["audio-client-name"] = "OpenStream",
+            ["audio-fallback-to-null"] = "yes",
+            ["volume-max"] = "150",
+            ["volume"] = Number(Volume),
+            ["mute"] = IsMuted ? "yes" : "no",
+            ["cache"] = "yes",
+            ["cache-pause-wait"] = "2",
+            ["demuxer-max-bytes"] = "256MiB",
+            ["demuxer-max-back-bytes"] = "96MiB",
+            ["demuxer-readahead-secs"] = "120",
+            ["network-timeout"] = "20",
+            ["stream-lavf-o"] = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=6",
+            // Some hosts give video segments picture or page file names.
+            ["demuxer-lavf-o"] = "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL",
+            ["hr-seek"] = "yes",
+            ["sub-scale"] = Number(current.SubtitleScale),
+            // For finding a fault: set OPENSTREAM_PLAYER_LOG to a file name. Off otherwise.
+            ["log-file"] = Environment.GetEnvironmentVariable("OPENSTREAM_PLAYER_LOG") ?? "",
+        });
 
-        _ticker = _dispatcher.CreateTimer();
-        _ticker.Interval = TimeSpan.FromMilliseconds(500);
-        _ticker.IsRepeating = true;
-        _ticker.Tick += (_, _) => Tick();
-
-        _seekSettleTimer = _dispatcher.CreateTimer();
-        _seekSettleTimer.Interval = TimeSpan.FromMilliseconds(1200);
-        _seekSettleTimer.IsRepeating = false;
-        _seekSettleTimer.Tick += (_, _) =>
+        _finder.Warmed = source =>
         {
-            // Some sources report a seek as busy for less than a frame; this stops the
-            // spinner even when no buffering event follows the position change.
-            _isSeeking = false;
-            RaiseState();
-        };
-
-        _autoplayTimer = _dispatcher.CreateTimer();
-        _autoplayTimer.Interval = TimeSpan.FromSeconds(1);
-        _autoplayTimer.IsRepeating = true;
-        _autoplayTimer.Tick += (_, _) => TickAutoplay();
-
-        _volumeSaveTimer = _dispatcher.CreateTimer();
-        _volumeSaveTimer.Interval = TimeSpan.FromMilliseconds(600);
-        _volumeSaveTimer.IsRepeating = false;
-        _volumeSaveTimer.Tick += (_, _) =>
-        {
-            var player = _player;
-            _settings.Update(current =>
+            if (!source.IsHls)
             {
-                current.Volume = Math.Round(player.Volume * 100);
-                current.Muted = player.IsMuted;
-            });
+                _files.Get(source);
+            }
         };
+        _player.ServeFiles(address => _served.TryGetValue(address, out var file) ? file.Open() : null);
+        _player.PropertyChanged += OnProperty;
+        _player.FileLoaded += path => Post(() => OnLoaded(path));
+        _player.FileEnded += (path, reason, error) => Post(() => OnEnded(path, reason, error));
+        _player.PlaybackRestarted += () => Post(OnRestarted);
+        _player.VideoChanged += TakeSwapChain;
+        _player.FileLoaded += _ => TakeSwapChain();
+        _player.PlaybackRestarted += TakeSwapChain;
+        _player.Start(
+        [
+            ("time-pos", MpvFormat.Number), ("duration", MpvFormat.Number), ("pause", MpvFormat.Flag),
+            ("paused-for-cache", MpvFormat.Flag), ("seekable", MpvFormat.Flag), ("track-list", MpvFormat.Text),
+            ("chapter-list", MpvFormat.Text), ("height", MpvFormat.Whole),
+        ]);
+
+        _ticker = Timer(TimeSpan.FromMilliseconds(250), true, Tick);
+        _autoplayTimer = Timer(TimeSpan.FromSeconds(1), true, TickAutoplay);
+        _loadTimer = Timer(TimeSpan.FromSeconds(LoadSeconds), false, () => _ = RecoverAsync("load timed out"));
+        _sleepTimer = Timer(TimeSpan.FromMinutes(30), false, SleepNow);
+        _saveVolumeTimer = Timer(TimeSpan.FromMilliseconds(600), false, () => _settings.Update(changed =>
+        {
+            changed.Volume = Math.Round(Volume);
+            changed.Muted = IsMuted;
+        }));
     }
 
     public event Action? CurrentChanged;
@@ -128,334 +174,473 @@ public sealed class PlaybackService : IDisposable
 
     public event Action? PositionChanged;
 
-    public event Action? SourcesChanged;
-
     public event Action? AutoplayChanged;
 
-    public event Action<string>? Failed;
+    /// <summary>The finished download of a title, when there is one. It always wins over a stream.</summary>
+    public Func<string, string?> FindDownload { get; init; } = _ => null;
 
     public PlaybackRequest? Current { get; private set; }
 
-    public IReadOnlyList<StreamSource> Sources { get; private set; } = [];
-
-    public IReadOnlyList<StreamFailure> Failures { get; private set; } = [];
-
     public StreamSource? CurrentSource { get; private set; }
-
-    public IReadOnlyList<SubtitleTrack> Subtitles => Sources
-        .SelectMany(source => source.Subtitles)
-        .GroupBy(track => track.Url, StringComparer.OrdinalIgnoreCase)
-        .Select(group => group.First())
-        .ToArray();
-
-    public SubtitleTrack? SelectedSubtitle => _selectedSubtitle;
-
-    /// <summary>The dubs the open stream offers. Empty until the player has parsed the
-    /// manifest; one entry means there is no choice to make.</summary>
-    public IReadOnlyList<AudioTrackChoice> AudioTracks => _audioTracks;
-
-    public int SelectedAudioTrackIndex => _playbackItem?.AudioTracks.SelectedIndex ?? -1;
-
-    public bool HasAudioChoices => _audioTracks.Count > 1;
 
     public bool IsLoading { get; private set; }
 
-    public bool IsBuffering => _isBuffering;
+    public bool IsBuffering => _buffering;
 
-    public bool IsSeeking => _isSeeking;
+    public bool IsBusy => IsLoading || _buffering || _seeking || (_loaded && !_picture);
 
-    /// <summary>Every reason the picture can wait on the player, for the one busy indicator.</summary>
-    public bool IsBusy => IsLoading || _isBuffering || _isSeeking;
+    /// <summary>What to say while waiting. Nothing at first: most films start before a sentence
+    /// could be read.</summary>
+    public string BusyText => _offline
+        ? "Waiting for your internet connection"
+        : !IsLoading ? "" : (DateTimeOffset.UtcNow - _loadStarted).TotalSeconds switch
+        {
+            < 4 => "",
+            < 15 => "Getting it ready",
+            _ => "Almost there. This one is taking a little longer.",
+        };
 
-    public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+    public bool IsPlaying => _loaded && !_paused;
 
-    public bool CanSeek => _player.PlaybackSession.CanSeek;
+    /// <summary>There is a picture to show. Until then the page keeps the artwork up.</summary>
+    public bool HasPicture => _loaded && _picture;
 
-    public double Position => _player.PlaybackSession.Position.TotalSeconds;
+    public double Position => _position;
 
-    public double Duration => _player.PlaybackSession.NaturalDuration.TotalSeconds;
+    public double Duration => _duration;
 
-    public bool IsMuted => _player.IsMuted;
+    public bool IsMuted { get; private set; }
 
-    public double Volume => _player.Volume * 100;
+    public double Volume { get; private set; }
+
+    public double Speed { get; private set; } = 1;
+
+    public bool NightMode { get; private set; }
+
+    public bool FillScreen { get; private set; }
+
+    public double SubtitleDelay { get; private set; }
+
+    public DateTimeOffset? SleepAt { get; private set; }
+
+    public bool SleepAfterThis { get; private set; }
 
     public string? Error { get; private set; }
 
-    public PlayableEpisode? AutoplayNext => _autoplayNext;
+    public PlayableEpisode? AutoplayNext { get; private set; }
 
     public int AutoplayCountdown { get; private set; }
 
-    public bool HasMedia => Current is not null;
+    /// <summary>The intro, recap or credits playing right now, when there is one to skip.</summary>
+    public SkipSegment? CurrentSkip => _loaded && _settings.Current.ShowSkipButton
+        ? _segments.FirstOrDefault(item => _position >= item.Start && _position < item.End - 2)
+        : null;
+
+    // Starting ------------------------------------------------------------
+
+    public StreamWish Wish => new(_settings.Current.StreamQualityCap, _settings.Current.PreferredAudioLanguage, _exactHeight);
 
     public async Task PlayAsync(PlaybackRequest request, bool restart = false)
     {
-        if (!_dispatcher.HasThreadAccess)
+        if (!restart && Current?.Key == request.Key && (_loaded || IsLoading) && Error is null)
         {
-            _dispatcher.TryEnqueue(() => _ = PlayAsync(request, restart));
-            return;
-        }
-
-        if (!restart &&
-            Current is not null &&
-            string.Equals(Current.Key, request.Key, StringComparison.OrdinalIgnoreCase) &&
-            _player.Source is not null)
-        {
-            if (_player.PlaybackSession.PlaybackState != MediaPlaybackState.Playing)
+            if (_loaded && _paused)
             {
-                _player.Play();
-                _ticker.Start();
-                RaiseState();
+                Toggle();
             }
 
             return;
         }
 
         CancelAutoplay();
-        SaveProgress(force: true);
-        _resolutionCancellation?.Cancel();
-        _resolutionCancellation?.Dispose();
-        _resolutionCancellation = new CancellationTokenSource();
-        var cancellation = _resolutionCancellation.Token;
-
+        SaveProgress();
+        var cancellation = NewSession();
         Current = request;
-        Sources = [];
-        Failures = [];
-        CurrentSource = null;
-        Error = null;
-        _selectedSubtitle = null;
-        _fallbackTried = false;
+        _exactHeight = null;
         IsLoading = true;
-        _isBuffering = false;
-        _isSeeking = false;
-        _seekSettleTimer.Stop();
-        _player.Pause();
-        _player.Source = null;
-        DetachPlaybackItem();
-        ResetSubtitleCache();
-        _audioTracks = [];
-        DisposeAdaptiveHttp();
-        RaiseCurrent();
-        RaiseSources();
+        _loadStarted = DateTimeOffset.UtcNow;
+        CurrentChanged?.Invoke();
         RaiseState();
-
-        var startAt = request.StartSeconds;
-        if (startAt <= 0 && _settings.Current.SaveHistory)
-        {
-            var saved = _library.GetProgress(request.Key);
-            if (saved is not null && !saved.IsFinished && saved.PositionSeconds >= 15)
-            {
-                startAt = saved.PositionSeconds;
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.LocalFilePath))
-        {
-            if (File.Exists(request.LocalFilePath))
-            {
-                await StartSourceAsync(new StreamSource
-                {
-                    Id = "download",
-                    ProviderId = "download",
-                    ProviderName = "Download",
-                    Name = "On this PC",
-                    Url = new Uri(request.LocalFilePath).AbsoluteUri,
-                    QualityLabel = "Local",
-                    IsDownloadable = true,
-                }, startAt, cancellation);
-                return;
-            }
-
-            SetError("The downloaded file is missing. Download it again from the title page.");
-            return;
-        }
 
         try
         {
-            var resolution = await _resolver.ResolveAsync(
-                request.Identity,
-                _settings.Current.DisabledSources,
-                cancellation);
-            if (cancellation.IsCancellationRequested)
+            var startAt = request.StartSeconds;
+            if (request.LocalFilePath is null && FindDownload(request.Key) is { } download)
             {
+                Current = request = request.FromDisk(download);
+            }
+
+            if (request.LocalFilePath is { } file)
+            {
+                if (!File.Exists(file))
+                {
+                    Fail("That file is no longer on this PC.");
+                    return;
+                }
+
+                startAt = ResumePoint(request, startAt);
+                Load(new StreamSource { Id = "file", Name = "On this PC", Url = file }, startAt);
+                // The file plays at once; the next episode is filled in when the catalog answers.
+                await CompleteAsync(request, cancellation);
                 return;
             }
 
-            Sources = resolution.Sources;
-            Failures = resolution.Failures;
-            RaiseSources();
-
-            var source = resolution.Best(
-                _settings.Current.StreamQualityCap,
-                preferredAudioLanguage: _settings.Current.PreferredAudioLanguage);
-            if (source is null)
+            request = await CompleteAsync(request, cancellation);
+            startAt = ResumePoint(request, startAt);
+            _position = startAt;
+            if (restart)
             {
-                SetError(
-                    resolution.Sources.Count == 0
-                        ? "No source found for this title."
-                        : "None of the sources could be played at the chosen quality.");
+                _probe.Forget();
+            }
+
+            _search = _finder.Get(request.Identity, fresh: restart);
+            await AdvanceAsync(startAt, cancellation);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (!cancellation.IsCancellationRequested)
+        {
+            App.WriteError("play", error);
+            Fail(error is TmdbException ? error.Message : "Check your internet connection, then try again.");
+        }
+    }
+
+    private double ResumePoint(PlaybackRequest request, double asked)
+    {
+        if (!_settings.Current.SaveHistory || _library.GetProgress(request.Key) is not { } saved)
+        {
+            return asked;
+        }
+
+        return saved is { IsFinished: false, PositionSeconds: >= 15 } ? saved.PositionSeconds : 0;
+    }
+
+    /// <summary>A title resumed from Home or History only knows its number. Sources need the IMDb
+    /// id, and the next episode needs the season, so both are filled in first.</summary>
+    private async Task<PlaybackRequest> CompleteAsync(PlaybackRequest request, CancellationToken cancellation)
+    {
+        if (request.TmdbId <= 0 || (request.ImdbId is not null && (request.Kind == MediaKind.Movie || request.Episodes.Count > 0)))
+        {
+            return request;
+        }
+
+        MediaDetails details;
+        Season? season = null;
+        try
+        {
+            details = await _tmdb.GetDetailsAsync(request.Kind, request.TmdbId, cancellation);
+            if (request.Kind == MediaKind.Tv && request.Episodes.Count == 0)
+            {
+                season = await _tmdb.GetSeasonAsync(request.TmdbId, request.Season, cancellation);
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellation.IsCancellationRequested)
+        {
+            // Some sources can still find it by name.
+            return request;
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        var complete = request.Completed(details, season);
+        Current = complete;
+        CurrentChanged?.Invoke();
+        return complete;
+    }
+
+    /// <summary>Moves to the best stream not tried yet.</summary>
+    private async Task AdvanceAsync(double position, CancellationToken cancellation)
+    {
+        IsLoading = true;
+        RaiseState();
+        var next = _search is null ? null : await _search.NextAsync(Wish, _tried, cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        if (next is null)
+        {
+            Fail(_tried.Count > 0
+                ? "This isn't playing right now. Try again in a little while."
+                : "This isn't available to watch yet. New releases can take a few days.");
+            return;
+        }
+
+        _retries = 0;
+        var address = await AddressAsync(next, cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        Load(next, position, address);
+    }
+
+    /// <summary>A plain file is read by the app, which starts it sooner and rides out dropped
+    /// connections. Playlists, and servers that cannot send part of a file, go to the player as
+    /// they are.</summary>
+    private async Task<string> AddressAsync(StreamSource source, CancellationToken cancellation)
+    {
+        if (source.IsHls)
+        {
+            return source.Url;
+        }
+
+        var file = _files.Get(source);
+        if (!await file.Ready.WaitAsync(cancellation))
+        {
+            return source.Url;
+        }
+
+        var address = "osfile://" + Guid.NewGuid().ToString("N");
+        _served.Clear();
+        _served[address] = file;
+        return address;
+    }
+
+    private void Load(StreamSource source, double position, string? address = null)
+    {
+        address ??= source.Url;
+        _tried.Add(source.Url);
+        CurrentSource = source;
+        Error = null;
+        IsLoading = true;
+        _loaded = false;
+        _picture = false;
+        _paused = false;
+        _buffering = false;
+        _seeking = false;
+        _position = position;
+        _loadingUrl = address;
+        _tracks = [];
+        _chapters = [];
+        _segments = [];
+        _subtitleId = _subtitleChosen ? _subtitleId : null;
+
+        var settings = _settings.Current;
+        _player.Command("change-list", "http-header-fields", "clr", "");
+        _player.Set("user-agent", source.Headers.GetValueOrDefault("User-Agent", "Mozilla/5.0"));
+        _player.Set("referrer", source.Headers.GetValueOrDefault("Referer", ""));
+        foreach (var (name, value) in source.Headers)
+        {
+            if (!name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase) &&
+                !name.Equals("Referer", StringComparison.OrdinalIgnoreCase) &&
+                !name.Equals("Range", StringComparison.OrdinalIgnoreCase))
+            {
+                _player.Command("change-list", "http-header-fields", "append", $"{name}: {value}");
+            }
+        }
+
+        // Subtitles lying next to a file on this PC come along with it.
+        _player.Set("sub-auto", Current?.LocalFilePath is null ? "no" : "exact");
+        _player.Set("alang", Languages.MpvList(settings.PreferredAudioLanguage));
+        _player.Set("aid", "auto");
+        _player.Set("sid", "no");
+        _player.Set("pause", "no");
+        _player.Command("loadfile", address, "replace", "-1", "start=" + Number(Math.Max(0, position)));
+        _loadTimer.Stop();
+        _loadTimer.Start();
+        RaiseState();
+        PositionChanged?.Invoke();
+    }
+
+    private void OnLoaded(string path)
+    {
+        if (Current is null || path != _loadingUrl)
+        {
+            return;
+        }
+
+        _loadTimer.Stop();
+        _loaded = true;
+        IsLoading = false;
+        _lastSavedAt = DateTimeOffset.UtcNow;
+        _ticker.Start();
+        RaiseState();
+        ApplyDefaultSubtitle();
+        _ = FindSegmentsAsync(_session.Token);
+    }
+
+    // Recovering ----------------------------------------------------------
+
+    private void OnEnded(string? path, MpvEnd reason, string error)
+    {
+        if (Current is null || path != _loadingUrl || reason is not (MpvEnd.Finished or MpvEnd.Failed))
+        {
+            return;
+        }
+
+        // A dropped connection can look like a normal ending, far from the real one.
+        var early = _duration > 0 && _position < _duration - Math.Max(90, _duration * 0.1);
+        if (reason == MpvEnd.Failed || !_loaded || (early && Current.LocalFilePath is null))
+        {
+            _ = RecoverAsync(error.Length > 0 ? error : "ended early");
+            return;
+        }
+
+        Finish();
+    }
+
+    private async Task RecoverAsync(string reason)
+    {
+        if (Current is not { } request || CurrentSource is not { } source || _advancing)
+        {
+            return;
+        }
+
+        _loadTimer.Stop();
+        if (request.LocalFilePath is not null)
+        {
+            Fail("Windows couldn't play this file. It may be damaged or incomplete.");
+            return;
+        }
+
+        var cancellation = _session.Token;
+        var position = _position;
+        _advancing = true;
+        try
+        {
+            // A film that was already playing most likely lost its connection for a moment.
+            var wasPlaying = _loaded;
+            _loaded = false;
+            IsLoading = true;
+            _loadStarted = DateTimeOffset.UtcNow;
+            RaiseState();
+            await WaitForNetworkAsync(cancellation);
+            if (DateTimeOffset.UtcNow - _lastRetry > TimeSpan.FromMinutes(5))
+            {
+                _retries = 0;
+            }
+
+            if (wasPlaying && _retries++ < 2)
+            {
+                _lastRetry = DateTimeOffset.UtcNow;
+                await Task.Delay(TimeSpan.FromSeconds(_retries), cancellation);
+                var address = await AddressAsync(source, cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                Load(source, position, address);
                 return;
             }
 
-            await StartSourceAsync(source, startAt, cancellation);
+            App.WriteError("stream dropped", new IOException($"{source.ProviderName}: {reason}"));
+            _probe.MarkDead(source);
+            await AdvanceAsync(position, cancellation);
         }
         catch (OperationCanceledException)
         {
         }
-        catch (Exception error)
+        catch (Exception error) when (!cancellation.IsCancellationRequested)
         {
-            SetError(TmdbException.Describe(error));
+            App.WriteError("recover: " + reason, error);
+            Fail("Check your internet connection, then try again.");
+        }
+        finally
+        {
+            _advancing = false;
         }
     }
 
-    public void Toggle()
+    private async Task WaitForNetworkAsync(CancellationToken cancellation)
     {
-        if (Current is null)
+        while (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
         {
-            return;
+            _offline = true;
+            RaiseState();
+            await Task.Delay(2000, cancellation);
         }
 
-        if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+        _offline = false;
+    }
+
+    private void Fail(string message)
+    {
+        _player.Command("stop");
+        _loadTimer.Stop();
+        _loaded = false;
+        _loadingUrl = null;
+        IsLoading = false;
+        _buffering = false;
+        _seeking = false;
+        Error = message;
+        RaiseState();
+    }
+
+    private void Finish()
+    {
+        SaveProgress(completed: true);
+        _loaded = false;
+        _paused = true;
+        var next = Current?.NextEpisode;
+        if (next is not null && _settings.Current.SaveHistory)
         {
-            _player.Pause();
-            SaveProgress(force: true);
+            _library.QueueNext(Current!.ForEpisode(next).ToProgress());
         }
-        else
+
+        if (SleepAfterThis)
         {
-            _player.Play();
+            SleepAfterThis = false;
+        }
+        else if (next is not null && _settings.Current.AutoplayNext)
+        {
+            AutoplayNext = next;
+            AutoplayCountdown = 8;
+            _autoplayTimer.Start();
+            AutoplayChanged?.Invoke();
         }
 
         RaiseState();
     }
 
-    /// <summary>Moves the film and reports whether the source accepted it. A live or
-    /// non-seekable stream answers no, and the caller puts the thumb back.</summary>
+    // Controls ------------------------------------------------------------
+
+    public void Toggle()
+    {
+        if (Current is null || IsLoading)
+        {
+            return;
+        }
+
+        if (!_loaded)
+        {
+            // Finished, or stopped by an error: Play means play it again.
+            _ = PlayAsync(Current, restart: Error is not null);
+            return;
+        }
+
+        _paused = !_paused;
+        _player.Set("pause", _paused ? "yes" : "no");
+        if (_paused)
+        {
+            SaveProgress();
+        }
+
+        RaiseState();
+    }
+
     public bool Seek(double seconds)
     {
-        if (Current is null)
+        if (!_loaded || !_seekable)
         {
             return false;
         }
 
-        var session = _player.PlaybackSession;
-        if (session.PlaybackState is MediaPlaybackState.None or MediaPlaybackState.Opening ||
-            !session.CanSeek)
-        {
-            return false;
-        }
-
-        var duration = Duration;
-        var target = duration > 0
-            ? Math.Clamp(seconds, 0, Math.Max(0, duration - 0.25))
-            : Math.Max(0, seconds);
-
-        session.Position = TimeSpan.FromSeconds(target);
-        _isSeeking = true;
-        _seekSettleTimer.Stop();
-        _seekSettleTimer.Start();
-        RaisePosition();
+        _position = Math.Clamp(seconds, 0, Math.Max(0, _duration - 1));
+        _seeking = true;
+        _player.Command("seek", Number(_position), "absolute");
+        PositionChanged?.Invoke();
         RaiseState();
         return true;
     }
 
-    public void Skip(double seconds) => Seek(Position + seconds);
+    public void Skip(double seconds) => Seek(_position + seconds);
 
-    public async Task SelectSourceAsync(string sourceId)
+    public void SkipSegment()
     {
-        if (Current is null)
+        if (CurrentSkip is not { } segment)
         {
             return;
         }
 
-        var source = Sources.FirstOrDefault(item => string.Equals(item.Id, sourceId, StringComparison.Ordinal));
-        if (source is null || ReferenceEquals(source, CurrentSource))
+        if (segment.Label == "Skip credits" && _duration - segment.End < 20 && Current?.NextEpisode is not null)
         {
+            _ = PlayNextAsync();
             return;
         }
 
-        var position = Position;
-        _resolutionCancellation?.Cancel();
-        _resolutionCancellation?.Dispose();
-        _resolutionCancellation = new CancellationTokenSource();
-        try
-        {
-            await StartSourceAsync(source, position, _resolutionCancellation.Token);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception error)
-        {
-            SetError(error.Message);
-        }
-    }
-
-    public async Task SelectSubtitleAsync(SubtitleTrack? track)
-    {
-        if (Current is null)
-        {
-            return;
-        }
-
-        var isAttached = track is null ||
-                         _attachedSubtitles.Contains(NormalizeUrl(track.Url));
-        _selectedSubtitle = track;
-
-        // The preferred-language track is fetched with the film, so the common case flips
-        // instantly. Only a language that was not preloaded needs the source to be rebuilt.
-        if (isAttached)
-        {
-            ApplySubtitlePresentation();
-            RaiseState();
-            return;
-        }
-
-        if (CurrentSource is null)
-        {
-            return;
-        }
-
-        var position = Position;
-        _resolutionCancellation?.Cancel();
-        _resolutionCancellation?.Dispose();
-        _resolutionCancellation = new CancellationTokenSource();
-        try
-        {
-            await StartSourceAsync(CurrentSource, position, _resolutionCancellation.Token);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception error)
-        {
-            SetError(error.Message);
-        }
-    }
-
-    /// <summary>Switches the dub without touching the picture: MediaPlaybackItem's audio list
-    /// does the work, so the film keeps its position and buffer.</summary>
-    public void SelectAudioTrack(int index)
-    {
-        var item = _playbackItem;
-        if (item is null || index < 0 || index >= item.AudioTracks.Count)
-        {
-            return;
-        }
-
-        try
-        {
-            if (item.AudioTracks.SelectedIndex == index)
-            {
-                return;
-            }
-
-            item.AudioTracks.SelectedIndex = index;
-            _audioPreferenceApplied = true;
-            RaiseState();
-        }
-        catch (Exception)
-        {
-            // A stream that refuses the switch keeps playing its current track.
-        }
+        Seek(segment.End);
     }
 
     public async Task PlayNextAsync()
@@ -465,818 +650,761 @@ public sealed class PlaybackService : IDisposable
             return;
         }
 
-        CancelAutoplay();
-        await PlayAsync(Current.ForEpisode(next));
-    }
-
-    public void CancelAutoplay()
-    {
-        _autoplayTimer.Stop();
-        if (_autoplayNext is not null || AutoplayCountdown != 0)
+        // Moving on during the credits counts as having watched the episode.
+        if (_duration > 0 && _position > _duration * 0.85)
         {
-            _autoplayNext = null;
-            AutoplayCountdown = 0;
-            RaiseAutoplay();
+            SaveProgress(completed: true);
         }
+
+        await PlayAsync(Current.ForEpisode(next));
     }
 
     public void SetVolume(double value)
     {
-        _player.Volume = Math.Clamp(value / 100, 0, 1);
-        _player.IsMuted = false;
-        _volumeSaveTimer.Stop();
-        _volumeSaveTimer.Start();
+        Volume = Math.Clamp(value, 0, 150);
+        IsMuted = false;
+        _player.Set("volume", Number(Volume));
+        _player.Set("mute", "no");
+        _saveVolumeTimer.Start();
         RaiseState();
     }
 
     public void ToggleMute()
     {
-        _player.IsMuted = !_player.IsMuted;
-        _volumeSaveTimer.Stop();
-        _volumeSaveTimer.Start();
+        IsMuted = !IsMuted;
+        _player.Set("mute", IsMuted ? "yes" : "no");
+        _saveVolumeTimer.Start();
         RaiseState();
     }
 
-    public void Attach(MediaPlayerElement element)
+    public void SetSpeed(double speed)
     {
-        if (ReferenceEquals(_host, element))
+        Speed = speed;
+        _player.Set("speed", Number(speed));
+        RaiseState();
+    }
+
+    public void SetNightMode(bool on)
+    {
+        NightMode = on;
+        _player.Set("af", on ? "lavfi=[dynaudnorm=f=250:g=15:p=0.7]" : "");
+    }
+
+    public void SetFillScreen(bool on)
+    {
+        FillScreen = on;
+        ApplyFill();
+    }
+
+    public void SetSubtitleDelay(double seconds)
+    {
+        SubtitleDelay = Math.Round(seconds, 1);
+        _player.Set("sub-delay", Number(SubtitleDelay));
+    }
+
+    public void SetSubtitleScale(double scale)
+    {
+        _settings.Update(changed => changed.SubtitleScale = scale);
+        _player.Set("sub-scale", Number(scale));
+    }
+
+    public void SetHardwareDecoding(bool on) => _player.Set("hwdec", on ? "auto-safe" : "no");
+
+    public string TakeScreenshot()
+    {
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "OpenStream");
+        Directory.CreateDirectory(folder);
+        var title = string.Concat((Current?.DisplayTitle ?? "OpenStream").Split(Path.GetInvalidFileNameChars()));
+        var path = Path.Combine(folder, $"{title} {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png");
+        _player.Command("screenshot-to-file", path, "video");
+        return path;
+    }
+
+    // Quality and versions --------------------------------------------------
+
+    /// <summary>The picture heights on offer, tallest first.</summary>
+    public IReadOnlyList<int> Qualities => _search?.Found.Sources
+        .Where(source => source.Height > 0 && !_probe.IsKnownDead(source))
+        .Select(source => source.Height)
+        .Distinct()
+        .OrderDescending()
+        .ToArray() ?? [];
+
+    public int? ChosenQuality => _exactHeight;
+
+    /// <summary>The height of the picture on screen.</summary>
+    public int PictureHeight { get; private set; }
+
+    public Task SetQualityAsync(int? height)
+    {
+        _exactHeight = height;
+        _tried.Clear();
+        return SwitchAsync();
+    }
+
+    /// <summary>The same film from somewhere else, for wrong audio or a bad copy.</summary>
+    public Task TryAnotherVersionAsync() => SwitchAsync();
+
+    private async Task SwitchAsync()
+    {
+        if (Current is null || _search is null)
         {
             return;
         }
 
-        _host?.SetMediaPlayer(null);
-        _host = element;
-        element.SetMediaPlayer(_player);
-    }
-
-    public void Detach(MediaPlayerElement element)
-    {
-        if (!ReferenceEquals(_host, element))
-        {
-            return;
-        }
-
-        element.SetMediaPlayer(null);
-        _host = null;
-    }
-
-    public void Stop()
-    {
-        CancelAutoplay();
-        _ticker.Stop();
-        _resolutionCancellation?.Cancel();
-        SaveProgress(force: true);
-        _player.Pause();
-        _player.Source = null;
-        DetachPlaybackItem();
-        ResetSubtitleCache();
-        _audioTracks = [];
-        DisposeAdaptiveHttp();
-        Current = null;
-        CurrentSource = null;
-        Sources = [];
-        Failures = [];
-        Error = null;
-        IsLoading = false;
-        _isBuffering = false;
-        _isSeeking = false;
-        _seekSettleTimer.Stop();
-        _selectedSubtitle = null;
-        RaiseCurrent();
-        RaiseSources();
-        RaiseState();
-        RaisePosition();
-    }
-
-    private async Task StartSourceAsync(StreamSource source, double startAt, CancellationToken cancellation)
-    {
-        IsLoading = true;
-        _isBuffering = false;
-        _isSeeking = false;
-        _seekSettleTimer.Stop();
-        Error = null;
-        CurrentSource = source;
-        _pendingStart = startAt;
-        RaiseState();
-        RaiseSources();
-
+        var previous = CurrentSource;
+        var position = _position;
+        var cancellation = _session.Token;
         try
         {
-            // A new picture means a new MediaPlaybackItem; the old one's audio and caption
-            // subscriptions belong to the previous source.
-            DetachPlaybackItem();
-            ResetSubtitleCache();
-            _audioTracks = [];
-            _audioPreferenceApplied = false;
-
-            var mediaSource = await BuildMediaSourceAsync(source, cancellation);
-            if (cancellation.IsCancellationRequested)
+            var next = await _search.NextAsync(Wish, _tried, cancellation);
+            if (next is null)
             {
+                App.Shell?.Note("This is the only version available right now.");
                 return;
             }
 
-            await AddSubtitleTracksAsync(mediaSource, cancellation);
-            if (cancellation.IsCancellationRequested)
+            if (next.Url != previous?.Url)
             {
-                return;
+                _retries = 0;
+                var address = await AddressAsync(next, cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                // The film kept playing while the other version was looked for.
+                Load(next, Math.Max(position, _position), address);
             }
-
-            // AudioTracks and TimedMetadataTracks only exist on the item, never on the bare
-            // source. TrimmedText needs the item's presentation modes to draw anything.
-            var item = new MediaPlaybackItem(mediaSource);
-            AttachPlaybackItem(item);
-            _player.Source = item;
-            _player.Play();
         }
         catch (OperationCanceledException)
         {
-            throw;
         }
         catch (Exception error)
         {
-            SetError(error.Message);
-            throw;
+            App.WriteError("switch", error);
+            App.Shell?.Note("That didn't work. The current version keeps playing.");
         }
     }
 
-    private async Task<MediaSource> BuildMediaSourceAsync(StreamSource source, CancellationToken cancellation)
+    // Sound and subtitles ---------------------------------------------------
+
+    public IReadOnlyList<TrackChoice> AudioTracks => _tracks
+        .Where(track => track.Type == "audio")
+        .Select((track, index) => new TrackChoice(
+            track.Id.ToString(CultureInfo.InvariantCulture),
+            Describe(track, $"Track {index + 1}"),
+            track.Language,
+            track.Selected))
+        .ToArray();
+
+    public void SelectAudio(string id) => _player.Set("aid", id);
+
+    public IReadOnlyList<TrackChoice> Subtitles
     {
-        var uri = new Uri(source.Url);
-        if (uri.IsFile)
+        get
         {
-            return MediaSource.CreateFromUri(uri);
+            // Files this service added are listed under their own names below.
+            var inside = _tracks.Where(track => track.Type == "sub" && !(track.File is { } file && _subtitleFiles.ContainsValue(file)))
+                .Select((track, index) => new TrackChoice(
+                    "in:" + track.Id, Describe(track, $"Subtitles {index + 1}"), track.Language, _subtitleId == "in:" + track.Id || (track.File is not null && track.File == _subtitleId)));
+            var offered = (CurrentSource?.Subtitles ?? []).Concat(_online)
+                .DistinctBy(track => track.Url)
+                .Select(track => new TrackChoice(
+                    track.Url, Languages.Name(track.Label) ?? track.Label, Languages.Name(track.Language), _subtitleId == track.Url));
+            return inside.Concat(offered).ToArray();
         }
-
-        if (source.IsHls)
-        {
-            Windows.Web.Http.HttpClient client;
-            if (source.NeedsSegmentUnwrap)
-            {
-                client = new Windows.Web.Http.HttpClient(
-                    new SegmentUnwrapFilter(new Windows.Web.Http.Filters.HttpBaseProtocolFilter()));
-            }
-            else
-            {
-                client = new Windows.Web.Http.HttpClient();
-            }
-
-            foreach (var header in source.Headers)
-            {
-                client.DefaultRequestHeaders.TryAppendWithoutValidation(header.Key, header.Value);
-            }
-
-            var result = await AdaptiveMediaSource.CreateFromUriAsync(uri, client).AsTask(cancellation);
-            if (result.Status != AdaptiveMediaSourceCreationStatus.Success || result.MediaSource is null)
-            {
-                client.Dispose();
-                throw new InvalidOperationException(
-                    $"The adaptive stream could not be opened ({result.Status}).");
-            }
-
-            DisposeAdaptiveHttp();
-            _adaptiveHttp = client;
-            return MediaSource.CreateFromAdaptiveMediaSource(result.MediaSource);
-        }
-
-        return MediaSource.CreateFromUri(uri);
     }
 
-    /// <summary>Preloads the tracks the listener is most likely to want: the current choice and
-    /// the preferred language. Everything else stays in the menu and is fetched on demand.</summary>
-    private async Task AddSubtitleTracksAsync(MediaSource mediaSource, CancellationToken cancellation)
+    public bool SubtitlesOn => _subtitleId is not null;
+
+    public async Task SelectSubtitleAsync(string? id, bool byUser = true)
     {
-        var wanted = new List<SubtitleTrack>();
-        void Consider(SubtitleTrack? track)
+        _subtitleChosen |= byUser;
+        _subtitleId = id;
+        if (id is null)
         {
-            if (track is null || string.IsNullOrWhiteSpace(track.Url))
-            {
-                return;
-            }
-
-            if (!wanted.Any(item => SameAddress(item.Url, track.Url)))
-            {
-                wanted.Add(track);
-            }
+            _player.Set("sid", "no");
+            return;
         }
 
-        Consider(_selectedSubtitle);
-
-        var preferred = _settings.Current.PreferredSubtitleLanguage;
-        if (!string.IsNullOrWhiteSpace(preferred))
+        if (id.StartsWith("in:", StringComparison.Ordinal))
         {
-            foreach (var track in Subtitles.Where(track => MatchesLanguage(track, preferred)).Take(3))
-            {
-                Consider(track);
-            }
+            _player.Set("sid", id[3..]);
+            return;
         }
 
-        if (wanted.Count == 0)
+        if ((CurrentSource?.Subtitles ?? []).Concat(_online).FirstOrDefault(item => item.Url == id) is not { } track)
         {
             return;
         }
 
-        // Small files and few of them: fetching them in parallel costs a fraction of a second
-        // and lets the captions menu work without restarting the film.
-        await Task.WhenAll(wanted.Select(track => AddSubtitleTrackAsync(mediaSource, track, cancellation)));
-    }
-
-    private async Task AddSubtitleTrackAsync(
-        MediaSource mediaSource,
-        SubtitleTrack track,
-        CancellationToken cancellation)
-    {
-        InMemoryRandomAccessStream? stream = null;
+        var cancellation = _session.Token;
         try
         {
-            var bytes = await FetchSubtitleAsync(track, cancellation);
-            if (bytes is null || bytes.Length == 0)
+            if (!_subtitleFiles.TryGetValue(id, out var file))
+            {
+                file = await _subtitleService.FetchAsync(track, cancellation);
+                if (file is not null)
+                {
+                    _subtitleFiles[id] = file;
+                }
+            }
+
+            if (_subtitleId != id || cancellation.IsCancellationRequested)
             {
                 return;
             }
 
-            stream = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+            if (file is null)
             {
-                writer.WriteBytes(PrepareSubtitleBytes(bytes));
-                await writer.StoreAsync().AsTask(cancellation);
-                await writer.FlushAsync().AsTask(cancellation);
-                writer.DetachStream();
-            }
-
-            stream.Seek(0);
-            var timedText = TimedTextSource.CreateFromStream(stream, LanguageTag(track));
-            var key = NormalizeUrl(track.Url);
-            timedText.Resolved += (_, args) =>
-            {
-                lock (_resolvedSubtitles)
+                _subtitleId = null;
+                if (byUser)
                 {
-                    _resolvedSubtitles[key] = args.Tracks.ToList();
+                    App.Shell?.Note("Those subtitles didn't load. Try another one.");
                 }
 
-                Post(ApplySubtitlePresentation);
-            };
+                return;
+            }
 
-            mediaSource.ExternalTimedTextSources.Add(timedText);
-            _subtitleStreams.Add(stream);
-            _attachedSubtitles.Add(key);
-            stream = null;
+            _player.Command("sub-add", file, "select");
         }
         catch (OperationCanceledException)
         {
-            throw;
-        }
-        catch (Exception)
-        {
-            // A broken caption file must never stop the film.
-        }
-        finally
-        {
-            stream?.Dispose();
         }
     }
 
-    private async Task<byte[]?> FetchSubtitleAsync(SubtitleTrack track, CancellationToken cancellation)
+    public void AddSubtitleFile(string path)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, track.Url);
-        foreach (var header in track.Headers)
+        _subtitleChosen = true;
+        _subtitleId = path;
+        _player.Command("sub-add", path, "select");
+    }
+
+    public async Task<int> FindSubtitlesAsync(string language)
+    {
+        if (Current is not { } request)
         {
-            request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            return 0;
         }
 
-        if (!request.Headers.Contains("User-Agent"))
-        {
-            request.Headers.TryAddWithoutValidation(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-        }
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var cancellation = _session.Token;
         try
         {
-            using var response = await _subtitleHttp.SendAsync(
-                request,
-                HttpCompletionOption.ResponseContentRead,
-                timeout.Token);
-            if (!response.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
-            return bytes.Length <= 12 * 1024 * 1024 ? bytes : null;
+            var found = await _subtitleService.SearchAsync(request.Identity, language, cancellation);
+            _online = _online.Concat(found).DistinctBy(track => track.Url).ToArray();
+            return found.Count;
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            return null;
-        }
-        catch (HttpRequestException)
-        {
-            return null;
+            return 0;
         }
     }
 
-    /// <summary>Most provider tracks are WebVTT already. A SubRip file is converted on the way
-    /// in so the same player path handles both.</summary>
-    private static byte[] PrepareSubtitleBytes(byte[] bytes)
+    /// <summary>Subtitles come on when Settings says so, or when the sound is in a language other
+    /// than the preferred one. A choice made for this film is kept when the stream changes.</summary>
+    private async void ApplyDefaultSubtitle()
     {
-        var text = Encoding.UTF8.GetString(bytes);
-        var trimmed = text.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
-        if (trimmed.StartsWith("WEBVTT", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            return bytes;
-        }
-
-        var looksLikeSrt = trimmed.Length > 0 && char.IsDigit(trimmed[0]) &&
-                           trimmed.Contains("-->", StringComparison.Ordinal);
-        if (!looksLikeSrt)
-        {
-            // Unknown shapes are left for the player to sniff.
-            return bytes;
-        }
-
-        var builder = new StringBuilder("WEBVTT\n\n");
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        foreach (var line in lines)
-        {
-            builder.Append(line.Contains("-->", StringComparison.Ordinal)
-                ? line.Replace(',', '.')
-                : line);
-            builder.Append('\n');
-        }
-
-        return Encoding.UTF8.GetBytes(builder.ToString());
-    }
-
-    private static bool MatchesLanguage(SubtitleTrack track, string language) =>
-        (!string.IsNullOrWhiteSpace(track.Language) &&
-         track.Language.Contains(language, StringComparison.OrdinalIgnoreCase)) ||
-        track.Label.Contains(language, StringComparison.OrdinalIgnoreCase);
-
-    private static string LanguageTag(SubtitleTrack track)
-    {
-        var name = (track.Language ?? track.Label).Trim();
-        foreach (var separator in new[] { " - ", " (", "/" })
-        {
-            var index = name.IndexOf(separator, StringComparison.Ordinal);
-            if (index > 0)
+            if (_subtitleChosen)
             {
-                name = name[..index].Trim();
-                break;
+                // Track numbers belong to one file, so only a separate file carries over.
+                var keep = _subtitleId?.StartsWith("in:", StringComparison.Ordinal) == true ? null : _subtitleId;
+                if (keep is not null || _subtitleId is null)
+                {
+                    if (keep is not null && File.Exists(keep))
+                    {
+                        _player.Command("sub-add", keep, "select");
+                    }
+                    else
+                    {
+                        await SelectSubtitleAsync(keep, byUser: false);
+                    }
+
+                    return;
+                }
+            }
+
+            var url = _loadingUrl;
+            // The track list arrives just after the file opens.
+            for (var wait = 0; wait < 20 && _tracks.Count == 0; wait++)
+            {
+                await Task.Delay(100);
+            }
+
+            var settings = _settings.Current;
+            var wanted = settings.PreferredSubtitleLanguage;
+            var spoken = _tracks.FirstOrDefault(track => track is { Type: "audio", Selected: true })?.Language
+                         ?? CurrentSource?.AudioLanguage;
+            var foreign = !string.IsNullOrWhiteSpace(spoken) && spoken != "und" &&
+                          !string.IsNullOrWhiteSpace(settings.PreferredAudioLanguage) &&
+                          !Languages.Same(spoken, settings.PreferredAudioLanguage);
+            if (url != _loadingUrl || (!settings.SubtitlesOn && !foreign && !_subtitleChosen))
+            {
+                return;
+            }
+
+            var pick = BestSubtitle(wanted);
+            if (pick is null && Current?.LocalFilePath is null && await FindSubtitlesAsync(wanted) > 0)
+            {
+                pick = BestSubtitle(wanted);
+            }
+
+            if (pick is not null && url == _loadingUrl)
+            {
+                await SelectSubtitleAsync(pick.Id, byUser: false);
             }
         }
-
-        return name.ToLowerInvariant() switch
+        catch (Exception error)
         {
-            "english" => "en",
-            "arabic" => "ar",
-            "chinese" => "zh",
-            "czech" => "cs",
-            "danish" => "da",
-            "dutch" => "nl",
-            "finnish" => "fi",
-            "french" => "fr",
-            "german" => "de",
-            "greek" => "el",
-            "hebrew" => "he",
-            "croatian" => "hr",
-            "hungarian" => "hu",
-            "indonesian" => "id",
-            "italian" => "it",
-            "japanese" => "ja",
-            "korean" => "ko",
-            "malay" => "ms",
-            "norwegian" => "no",
-            "polish" => "pl",
-            "portuguese" => "pt",
-            "romanian" => "ro",
-            "russian" => "ru",
-            "slovak" => "sk",
-            "spanish" => "es",
-            "swedish" => "sv",
-            "thai" => "th",
-            "turkish" => "tr",
-            "vietnamese" => "vi",
-            "hindi" => "hi",
-            _ => name.Length is 2 or 3 ? name : "und",
+            App.WriteError("subtitles", error);
+        }
+    }
+
+    private TrackChoice? BestSubtitle(string language) => Subtitles
+        .Where(track => Languages.Same(track.Language, language) || Languages.Same(track.Label, language))
+        // "Signs" and "forced" tracks only cover a few lines.
+        .OrderBy(track => track.Label.Contains("sign", StringComparison.OrdinalIgnoreCase) ||
+                          track.Label.Contains("song", StringComparison.OrdinalIgnoreCase) ||
+                          track.Label.Contains("forced", StringComparison.OrdinalIgnoreCase))
+        .FirstOrDefault();
+
+    private static string Describe(Track track, string fallback)
+    {
+        var language = Languages.Name(track.Language is "und" ? null : track.Language);
+        var title = track.Title?.Trim();
+        // Release names in a track title mean nothing to a viewer.
+        if (title is not null && (title.Contains("http", StringComparison.OrdinalIgnoreCase) || title.Contains("www.") || title.Length > 40))
+        {
+            title = null;
+        }
+
+        return (language, title) switch
+        {
+            ({ } name, { Length: > 0 } text) when !text.Contains(name, StringComparison.OrdinalIgnoreCase) => $"{name} ({text})",
+            (_, { Length: > 0 } text) => text,
+            ({ } name, _) => name,
+            _ => fallback,
         };
     }
 
-    private static string NormalizeUrl(string url) => url.Trim();
-
-    private static bool SameAddress(string left, string right) =>
-        string.Equals(NormalizeUrl(left), NormalizeUrl(right), StringComparison.OrdinalIgnoreCase);
-
-    private void AttachPlaybackItem(MediaPlaybackItem item)
-    {
-        _playbackItem = item;
-        item.AudioTracksChanged += OnAudioTracksChanged;
-        item.TimedMetadataTracksChanged += OnTimedMetadataTracksChanged;
-        RebuildAudioTracks(item);
-        ApplySubtitlePresentation();
-    }
-
-    private void DetachPlaybackItem()
-    {
-        if (_playbackItem is null)
-        {
-            return;
-        }
-
-        _playbackItem.AudioTracksChanged -= OnAudioTracksChanged;
-        _playbackItem.TimedMetadataTracksChanged -= OnTimedMetadataTracksChanged;
-        _playbackItem = null;
-    }
-
-    private void ResetSubtitleCache()
-    {
-        _attachedSubtitles.Clear();
-        lock (_resolvedSubtitles)
-        {
-            _resolvedSubtitles.Clear();
-        }
-
-        foreach (var stream in _subtitleStreams)
-        {
-            try
-            {
-                stream.Dispose();
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        _subtitleStreams.Clear();
-    }
-
-    private void OnAudioTracksChanged(MediaPlaybackItem sender, object args) => Post(() =>
-    {
-        if (!ReferenceEquals(sender, _playbackItem))
-        {
-            return;
-        }
-
-        RebuildAudioTracks(sender);
-    });
-
-    private void OnTimedMetadataTracksChanged(MediaPlaybackItem sender, object args) => Post(() =>
-    {
-        if (ReferenceEquals(sender, _playbackItem))
-        {
-            ApplySubtitlePresentation();
-        }
-    });
-
-    private void RebuildAudioTracks(MediaPlaybackItem item)
-    {
-        var choices = new List<AudioTrackChoice>();
-        for (uint index = 0; index < item.AudioTracks.Count; index++)
-        {
-            var track = item.AudioTracks[(int)index];
-            var label = FirstNonEmpty(track.Name, track.Label, track.Language) ?? $"Track {index + 1}";
-            choices.Add(new AudioTrackChoice((int)index, label.Trim(), track.Language));
-        }
-
-        _audioTracks = choices;
-
-        // The manifest names its default dub, and it is not always the listener's language.
-        // The track list can arrive in more than one event, so only stop looking once a
-        // matching language has actually been selected (or the listener picked by hand).
-        if (!_audioPreferenceApplied && choices.Count > 0)
-        {
-            var index = FindPreferredAudioTrack(item, _settings.Current.PreferredAudioLanguage);
-            if (index >= 0)
-            {
-                try
-                {
-                    item.AudioTracks.SelectedIndex = index;
-                    _audioPreferenceApplied = true;
-                }
-                catch (Exception)
-                {
-                }
-            }
-        }
-    }
-
-    private static int FindPreferredAudioTrack(MediaPlaybackItem item, string? preferred)
-    {
-        if (string.IsNullOrWhiteSpace(preferred) || item.AudioTracks.Count <= 1)
-        {
-            return -1;
-        }
-
-        for (uint index = 0; index < item.AudioTracks.Count; index++)
-        {
-            var track = item.AudioTracks[(int)index];
-            if (MatchesLanguage(track.Name, preferred) ||
-                MatchesLanguage(track.Language, preferred) ||
-                MatchesLanguage(track.Label, preferred))
-            {
-                return (int)index;
-            }
-        }
-
-        return -1;
-    }
-
-    private static bool MatchesLanguage(string? value, string preferred)
-    {
-        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(preferred))
-        {
-            return false;
-        }
-
-        var name = value.Trim();
-        return name.Contains(preferred, StringComparison.OrdinalIgnoreCase) ||
-               preferred.Contains(name, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? FirstNonEmpty(params string?[] values) =>
-        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-
-    private void ApplySubtitlePresentation()
-    {
-        var item = _playbackItem;
-        if (item is null)
-        {
-            return;
-        }
-
-        HashSet<string> ours;
-        HashSet<string> presented;
-        lock (_resolvedSubtitles)
-        {
-            ours = _resolvedSubtitles.Values
-                .SelectMany(tracks => tracks)
-                .Select(track => track.Id)
-                .ToHashSet(StringComparer.Ordinal);
-
-            presented = _selectedSubtitle is not null &&
-                        _resolvedSubtitles.TryGetValue(NormalizeUrl(_selectedSubtitle.Url), out var selectedTracks)
-                ? selectedTracks.Select(track => track.Id).ToHashSet(StringComparer.Ordinal)
-                : [];
-        }
-
-        if (ours.Count == 0)
-        {
-            return;
-        }
-
-        var list = item.TimedMetadataTracks;
-        for (uint index = 0; index < list.Count; index++)
-        {
-            var mode = ours.Contains(list[(int)index].Id)
-                ? presented.Contains(list[(int)index].Id)
-                    ? TimedMetadataTrackPresentationMode.PlatformPresented
-                    : TimedMetadataTrackPresentationMode.Disabled
-                : (TimedMetadataTrackPresentationMode?)null;
-            if (mode is null)
-            {
-                continue;
-            }
-
-            try
-            {
-                if (list.GetPresentationMode(index) != mode.Value)
-                {
-                    list.SetPresentationMode(index, mode.Value);
-                }
-            }
-            catch (Exception)
-            {
-            }
-        }
-    }
-
-    private void OnMediaOpened(MediaPlayer sender, object args) => Post(() =>
-    {
-        if (_pendingStart > 0)
-        {
-            var duration = sender.PlaybackSession.NaturalDuration.TotalSeconds;
-            var target = duration > 0 ? Math.Min(_pendingStart, Math.Max(0, duration - 2)) : _pendingStart;
-            if (target > 0)
-            {
-                sender.PlaybackSession.Position = TimeSpan.FromSeconds(target);
-            }
-
-            _pendingStart = 0;
-        }
-
-        IsLoading = false;
-        _isBuffering = false;
-        _isSeeking = false;
-        _ticker.Start();
-        RaiseState();
-        RaisePosition();
-        SaveProgress(force: true);
-    });
-
-    private void OnMediaEnded(MediaPlayer sender, object args) => Post(() =>
-    {
-        SaveProgress(force: true, completed: true);
-        RaiseState();
-
-        if (!_settings.Current.AutoplayNext || Current is null || Current.NextEpisode is not { } next)
-        {
-            return;
-        }
-
-        _autoplayNext = next;
-        AutoplayCountdown = 8;
-        _autoplayTimer.Start();
-        RaiseAutoplay();
-    });
-
-    private void OnMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args) => Post(() =>
-    {
-        if (Current is null || _disposed)
-        {
-            return;
-        }
-
-        var position = Position;
-
-        // An adaptive master can fail where a direct rendition still plays. Try one.
-        if (!_fallbackTried && CurrentSource?.IsHls == true)
-        {
-            _fallbackTried = true;
-            var direct = Sources
-                .Where(source => !source.IsHls && source.IsDownloadable)
-                .OrderByDescending(source => source.Height)
-                .FirstOrDefault();
-            if (direct is not null)
-            {
-                _ = RestartAtAsync(direct, position);
-                return;
-            }
-        }
-
-        SetError(string.IsNullOrWhiteSpace(args.ErrorMessage)
-            ? $"Playback stopped unexpectedly ({args.ExtendedErrorCode})."
-            : args.ErrorMessage);
-    });
-
-    private async Task RestartAtAsync(StreamSource source, double position)
+    private async Task FindSegmentsAsync(CancellationToken cancellation)
     {
         try
         {
-            await StartSourceAsync(source, position, CancellationToken.None);
+            var url = _loadingUrl;
+            for (var wait = 0; wait < 20 && _duration <= 0; wait++)
+            {
+                await Task.Delay(250, cancellation);
+            }
+
+            var segments = SkipTimes.FromChapters(_chapters, _duration);
+            if (segments.Count == 0 && _duration > 0 && Current is { TmdbId: > 0, IsAnime: true } request)
+            {
+                segments = await _skipTimes.FindAsync(request.Identity, _duration, cancellation);
+            }
+
+            if (url == _loadingUrl)
+            {
+                _segments = segments;
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception error)
         {
-            SetError(error.Message);
+            App.WriteError("skip times", error);
         }
     }
 
-    private void OnPlaybackStateChanged(MediaPlaybackSession sender, object args) => Post(() =>
+    // Sleep timer and autoplay ----------------------------------------------
+
+    public void SetSleep(TimeSpan? after, bool afterThis = false)
     {
-        _isBuffering = sender.PlaybackState == MediaPlaybackState.Buffering;
-        if (sender.PlaybackState == MediaPlaybackState.Playing)
+        _sleepTimer.Stop();
+        SleepAfterThis = afterThis;
+        SleepAt = after is { } time ? DateTimeOffset.Now + time : null;
+        if (after is { } delay)
         {
-            _isSeeking = false;
+            _sleepTimer.Interval = delay;
+            _sleepTimer.Start();
         }
+    }
 
-        RaiseState();
-        if (sender.PlaybackState == MediaPlaybackState.Paused)
+    private void SleepNow()
+    {
+        SleepAt = null;
+        CancelAutoplay();
+        if (IsPlaying)
         {
-            SaveProgress(force: true);
+            Toggle();
         }
-    });
+    }
 
-    private void OnBufferingStarted(MediaPlaybackSession sender, object args) => Post(() =>
+    public void CancelAutoplay()
     {
-        _isBuffering = true;
-        RaiseState();
-    });
-
-    private void OnBufferingEnded(MediaPlaybackSession sender, object args) => Post(() =>
-    {
-        _isBuffering = false;
-        _isSeeking = false;
-        RaiseState();
-    });
-
-    private void Tick()
-    {
-        if (Current is null)
+        _autoplayTimer.Stop();
+        if (AutoplayNext is not null)
         {
-            return;
-        }
-
-        RaisePosition();
-
-        if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing)
-        {
-            var now = DateTimeOffset.UtcNow;
-            if (now - _lastSavedAt >= TimeSpan.FromSeconds(5) &&
-                Math.Abs(Position - _lastSavedPosition) >= 2)
-            {
-                SaveProgress();
-            }
+            AutoplayNext = null;
+            AutoplayCountdown = 0;
+            AutoplayChanged?.Invoke();
         }
     }
 
     private void TickAutoplay()
     {
-        if (AutoplayCountdown <= 1)
+        if (--AutoplayCountdown > 0)
         {
-            _autoplayTimer.Stop();
-            var next = _autoplayNext;
-            AutoplayCountdown = 0;
-            _autoplayNext = null;
-            RaiseAutoplay();
-            if (next is not null && Current is not null)
-            {
-                _ = PlayAsync(Current.ForEpisode(next));
-            }
-
+            AutoplayChanged?.Invoke();
             return;
         }
 
-        AutoplayCountdown--;
-        RaiseAutoplay();
+        CancelAutoplay();
+        _ = PlayNextAsync();
     }
 
-    private void SaveProgress(bool force = false, bool completed = false)
+    // The picture -----------------------------------------------------------
+
+    public void UseWindow(nint window) => _keys = new MediaKeys(
+        window,
+        button => Post(() =>
+        {
+            switch (button)
+            {
+                case SystemMediaTransportControlsButton.Play when !IsPlaying:
+                case SystemMediaTransportControlsButton.Pause when IsPlaying:
+                    Toggle();
+                    break;
+                case SystemMediaTransportControlsButton.Stop:
+                    Stop();
+                    break;
+                case SystemMediaTransportControlsButton.Next:
+                    _ = PlayNextAsync();
+                    break;
+                case SystemMediaTransportControlsButton.FastForward:
+                    Skip(10);
+                    break;
+                case SystemMediaTransportControlsButton.Rewind:
+                    Skip(-10);
+                    break;
+            }
+        }),
+        seconds => Post(() => Seek(seconds)));
+
+    public void Attach(VideoSurface surface)
     {
-        if (Current is null || !_settings.Current.SaveHistory)
+        if (ReferenceEquals(_host, surface))
         {
             return;
         }
 
-        var duration = Duration;
-        if (duration <= 0 && !completed)
+        if (_host is { } old)
+        {
+            old.Resized -= OnSurfaceResized;
+            old.Show(0);
+        }
+
+        _host = surface;
+        surface.Resized += OnSurfaceResized;
+        OnSurfaceResized(surface);
+        ApplyFill();
+        surface.Show(_swapChain);
+    }
+
+    public void Detach(VideoSurface surface)
+    {
+        if (!ReferenceEquals(_host, surface))
         {
             return;
         }
 
-        var position = Math.Clamp(Position, 0, duration > 0 ? duration : Position);
-        if (!force && Math.Abs(position - _lastSavedPosition) < 2)
+        surface.Resized -= OnSurfaceResized;
+        surface.Show(0);
+        _host = null;
+    }
+
+    private void OnSurfaceResized(VideoSurface surface)
+    {
+        var (width, height) = surface.PixelSize;
+        _player.Set("d3d11-composition-size", $"{width}x{height}");
+    }
+
+    private void ApplyFill() => _player.Set("panscan", FillScreen || _host?.Fill == true ? "1" : "0");
+
+    /// <summary>Runs on the player's thread. The reference taken here keeps the swap chain alive
+    /// until the window has let go of it.</summary>
+    private void TakeSwapChain()
+    {
+        if (!long.TryParse(_player.Get("display-swapchain"), out var address) || address == 0)
         {
             return;
         }
 
-        _lastSavedPosition = position;
-        _lastSavedAt = DateTimeOffset.UtcNow;
-
-        _library.SaveProgress(new WatchProgress
+        var chain = (nint)address;
+        Marshal.AddRef(chain);
+        Post(() =>
         {
-            Key = Current.Key,
-            Kind = Current.Kind,
-            TmdbId = Current.TmdbId,
-            Season = Current.Season,
-            Episode = Current.Episode,
-            Title = Current.Title,
-            EpisodeTitle = Current.EpisodeTitle,
-            PosterPath = Current.PosterPath,
-            BackdropPath = Current.BackdropPath,
-            PositionSeconds = position,
-            DurationSeconds = duration,
-            Completed = completed || (duration > 0 && position >= duration * 0.95),
+            if (_disposed || chain == _swapChain)
+            {
+                Marshal.Release(chain);
+                return;
+            }
+
+            var old = _swapChain;
+            _swapChain = chain;
+            _host?.Show(chain);
+            if (old != 0)
+            {
+                Marshal.Release(old);
+            }
         });
     }
 
-    private void SetError(string message)
+    // State from the player -------------------------------------------------
+
+    private void OnProperty(string name, object? value)
     {
-        Error = message;
-        IsLoading = false;
-        _isBuffering = false;
-        _isSeeking = false;
-        _seekSettleTimer.Stop();
-        RaiseState();
-        Failed?.Invoke(message);
+        switch (name)
+        {
+            // Many times a second, so these are stored and the ticker tells the pages.
+            case "time-pos" when value is double position:
+                Post(() =>
+                {
+                    if (_loaded && !_seeking)
+                    {
+                        _position = position;
+                    }
+                });
+                break;
+            case "duration":
+                Post(() => _duration = value is double seconds ? seconds : _loaded ? _duration : 0);
+                break;
+            case "pause" when value is bool paused:
+                Post(() =>
+                {
+                    _paused = paused;
+                    RaiseState();
+                });
+                break;
+            case "paused-for-cache" when value is bool waiting:
+                Post(() =>
+                {
+                    _buffering = waiting;
+                    RaiseState();
+                });
+                break;
+            case "seekable":
+                Post(() => _seekable = value is true);
+                break;
+            case "height":
+                Post(() => PictureHeight = value is long height ? (int)height : 0);
+                break;
+            case "track-list" when value is string json:
+                var tracks = ReadTracks(json);
+                Post(() => _tracks = tracks);
+                break;
+            case "chapter-list" when value is string json:
+                var chapters = ReadChapters(json);
+                Post(() => _chapters = chapters);
+                break;
+        }
     }
 
-    private void RaiseCurrent() => CurrentChanged?.Invoke();
-
-    private void RaiseState() => StateChanged?.Invoke();
-
-    private void RaisePosition() => PositionChanged?.Invoke();
-
-    private void RaiseSources() => SourcesChanged?.Invoke();
-
-    private void RaiseAutoplay() => AutoplayChanged?.Invoke();
-
-    private void Post(Action action)
+    private static IReadOnlyList<Track> ReadTracks(string json)
     {
-        if (_dispatcher.HasThreadAccess)
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.EnumerateArray().Select(item => new Track(
+            item.GetProperty("id").GetInt64(),
+            item.GetProperty("type").GetString() ?? "",
+            item.TryGetProperty("title", out var title) ? title.GetString() : null,
+            item.TryGetProperty("lang", out var language) ? language.GetString() : null,
+            item.TryGetProperty("selected", out var selected) && selected.GetBoolean(),
+            item.TryGetProperty("external-filename", out var file) ? file.GetString() : null)).ToArray();
+    }
+
+    private static IReadOnlyList<(string? Title, double Start)> ReadChapters(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.EnumerateArray().Select(item => (
+            item.TryGetProperty("title", out var title) ? title.GetString() : null,
+            item.TryGetProperty("time", out var time) ? time.GetDouble() : 0)).ToArray();
+    }
+
+    private void OnRestarted()
+    {
+        _picture |= _loaded;
+        _seeking = false;
+        RaiseState();
+    }
+
+    /// <summary>The film follows the sound device's clock, so headphones that fell asleep can
+    /// freeze it with nothing reported. Restart the sound first, then the stream.</summary>
+    private void KeepMoving(PlaybackRequest request)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_paused || _buffering || _seeking || !_picture || _position != _movedPosition ||
+            _duration - _position < 3 || now - _movedAt > TimeSpan.FromSeconds(30))
+        {
+            // The last case is a PC that was asleep: start counting again.
+            _soundRestarted &= _position == _movedPosition;
+            _movedPosition = _position;
+            _movedAt = now;
+            return;
+        }
+
+        if (now - _movedAt < TimeSpan.FromSeconds(3))
+        {
+            return;
+        }
+
+        _movedAt = now;
+        if (!_soundRestarted)
+        {
+            _soundRestarted = true;
+            App.WriteError("playback", new TimeoutException("The film stood still. Restarting the sound."));
+            _player.Command("ao-reload");
+        }
+        else if (request.LocalFilePath is null)
+        {
+            _soundRestarted = false;
+            _ = RecoverAsync("stood still");
+        }
+    }
+
+    private void Tick()
+    {
+        if (Current is not { } request || !_loaded)
+        {
+            return;
+        }
+
+        PositionChanged?.Invoke();
+        KeepMoving(request);
+        if (_paused)
+        {
+            return;
+        }
+
+        if (DateTimeOffset.UtcNow - _lastSavedAt >= TimeSpan.FromSeconds(10) && Math.Abs(_position - _lastSavedPosition) >= 2)
+        {
+            SaveProgress();
+            UpdateKeys();
+        }
+
+        // Five minutes from the end, get the next episode ready.
+        if (!_nextWarmed && _duration > 0 && _duration - _position < 300 && request.NextEpisode is { } next &&
+            FindDownload(request.ForEpisode(next).Key) is null)
+        {
+            _nextWarmed = true;
+            _ = _finder.WarmAsync(request.ForEpisode(next).Identity, Wish);
+        }
+    }
+
+    private void SaveProgress(bool completed = false)
+    {
+        if (Current is not { TmdbId: > 0 } request || !_settings.Current.SaveHistory || _duration <= 0 || (!_loaded && !completed))
+        {
+            return;
+        }
+
+        _lastSavedPosition = _position;
+        _lastSavedAt = DateTimeOffset.UtcNow;
+        var progress = request.ToProgress();
+        progress.PositionSeconds = completed ? _duration : Math.Clamp(_position, 0, _duration);
+        progress.DurationSeconds = _duration;
+        progress.Completed = completed;
+        _library.SaveProgress(progress);
+    }
+
+    private CancellationToken NewSession()
+    {
+        _session.Cancel();
+        _session = new CancellationTokenSource();
+        _player.Command("stop");
+        _loadTimer.Stop();
+        _ticker.Stop();
+        _search = null;
+        _loadingUrl = null;
+        _tried.Clear();
+        _loaded = false;
+        _paused = false;
+        _buffering = false;
+        _seeking = false;
+        _nextWarmed = false;
+        _advancing = false;
+        _offline = false;
+        _picture = false;
+        _retries = 0;
+        _position = 0;
+        _duration = 0;
+        _tracks = [];
+        _chapters = [];
+        _segments = [];
+        _online = [];
+        _subtitleId = null;
+        _subtitleChosen = false;
+        _subtitleFiles.Clear();
+        SubtitleDelay = 0;
+        _player.Set("sub-delay", "0");
+        CurrentSource = null;
+        Error = null;
+        PictureHeight = 0;
+        return _session.Token;
+    }
+
+    public void Stop()
+    {
+        CancelAutoplay();
+        SaveProgress();
+        NewSession();
+        SetSleep(null);
+        SetSpeed(1);
+        Current = null;
+        IsLoading = false;
+        CurrentChanged?.Invoke();
+        RaiseState();
+    }
+
+    private void RaiseState()
+    {
+        HoldDisplay(IsPlaying);
+        UpdateKeys();
+        StateChanged?.Invoke();
+    }
+
+    private void UpdateKeys() => _keys?.Update(
+        Current, TmdbImage.Poster(Current?.PosterPath, 342), IsPlaying, _position, _duration);
+
+    /// <summary>Keeps the screen and the PC awake while a film plays, and only then.</summary>
+    private void HoldDisplay(bool hold)
+    {
+        if (_displayHeld != hold)
+        {
+            _displayHeld = hold;
+            _ = SetThreadExecutionState(hold ? 0x80000003 : 0x80000000);
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint state);
+
+    private DispatcherQueueTimer Timer(TimeSpan interval, bool repeats, Action tick)
+    {
+        var timer = _dispatcher.CreateTimer();
+        timer.Interval = interval;
+        timer.IsRepeating = repeats;
+        timer.Tick += (_, _) => tick();
+        return timer;
+    }
+
+    private void Post(Action action) => _dispatcher.TryEnqueue(() =>
+    {
+        if (!_disposed)
         {
             action();
         }
-        else
-        {
-            _dispatcher.TryEnqueue(() => action());
-        }
-    }
+    });
 
-    private void DisposeAdaptiveHttp()
-    {
-        _adaptiveHttp?.Dispose();
-        _adaptiveHttp = null;
-    }
+    private static string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
     public void Dispose()
     {
@@ -1285,29 +1413,25 @@ public sealed class PlaybackService : IDisposable
             return;
         }
 
+        SaveProgress();
+        HoldDisplay(false);
         _disposed = true;
-        _ticker.Stop();
-        _autoplayTimer.Stop();
-        _volumeSaveTimer.Stop();
-        _seekSettleTimer.Stop();
-        _resolutionCancellation?.Cancel();
-        _resolutionCancellation?.Dispose();
-        _player.MediaOpened -= OnMediaOpened;
-        _player.MediaEnded -= OnMediaEnded;
-        _player.MediaFailed -= OnMediaFailed;
-        _player.PlaybackSession.PlaybackStateChanged -= OnPlaybackStateChanged;
-        _player.PlaybackSession.BufferingStarted -= OnBufferingStarted;
-        _player.PlaybackSession.BufferingEnded -= OnBufferingEnded;
-        _player.Pause();
-        _player.Source = null;
-        DetachPlaybackItem();
-        ResetSubtitleCache();
-        DisposeAdaptiveHttp();
-        _subtitleHttp.Dispose();
+        _session.Cancel();
+        foreach (var timer in new[] { _ticker, _autoplayTimer, _saveVolumeTimer, _loadTimer, _sleepTimer })
+        {
+            timer.Stop();
+        }
+
+        _host?.Show(0);
         _player.Dispose();
+        _subtitleService.Dispose();
+        _skipTimes.Dispose();
+        _files.Dispose();
+        SubtitleService.ClearTemporaryFiles();
     }
+
+    private sealed record Track(long Id, string Type, string? Title, string? Language, bool Selected, string? File);
 }
 
-/// <summary>One selectable dub, named the way the stream names it.</summary>
-public sealed record AudioTrackChoice(int Index, string Label, string? Language);
-
+/// <summary>One audio or subtitle choice, in words a viewer knows.</summary>
+public sealed record TrackChoice(string Id, string Label, string? Language, bool Selected);

@@ -5,6 +5,8 @@ namespace OpenStream.Pages;
 /// <summary>An episode row with the listener's own progress laid over it.</summary>
 public sealed class EpisodeCard
 {
+    public override string ToString() => $"Episode {Episode.EpisodeNumber}, {Episode.Name}";
+
     public EpisodeCard(Episode episode, WatchProgress? progress)
     {
         Episode = episode;
@@ -28,6 +30,8 @@ public sealed class EpisodeCard
     public string Overview => Episode.Overview ?? "";
 
     public string? StillUrl => Episode.StillUrl;
+
+    public bool IsUpcoming => Episode.AirDate is { } date && date > DateOnly.FromDateTime(DateTime.Today);
 
     public string RuntimeText => Episode.RuntimeText;
 

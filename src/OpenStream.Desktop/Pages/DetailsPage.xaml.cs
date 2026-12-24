@@ -75,6 +75,36 @@ public sealed partial class DetailsPage : Page
 
     private void OnLibraryChanged() => DispatcherQueue.TryEnqueue(UpdatePersonalState);
 
+    private void MarkWatched(IEnumerable<Episode> episodes, bool watched)
+    {
+        App.Library.SetWatched(
+            episodes.Select(RequestFor).OfType<PlaybackRequest>().Select(request => request.ToProgress()).ToArray(), watched);
+        ShowEpisodes();
+        UpdatePersonalState();
+    }
+
+    private void OnMarkFilmClick(object sender, RoutedEventArgs args)
+    {
+        if (_details is not { } details)
+        {
+            return;
+        }
+
+        if (details.Kind == MediaKind.Tv)
+        {
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var aired = _season?.Episodes.Where(episode => episode.AirDate is null || episode.AirDate <= today).ToArray() ?? [];
+            var watched = !aired.All(episode => App.Library.IsWatched(MediaKind.Tv, details.Id, episode.SeasonNumber, episode.EpisodeNumber));
+            MarkWatched(aired, watched);
+            App.Shell?.Note(watched ? "Season marked as watched." : "Season marked as not watched.");
+            return;
+        }
+
+        var seen = App.Library.GetProgress(details.Key)?.IsFinished == true;
+        App.Library.SetWatched([PlaybackRequest.ForMovie(details).ToProgress()], !seen);
+        App.Shell?.Note(seen ? "Marked as not watched." : "Marked as watched.");
+    }
+
     /// <summary>Room is spent in order: the poster shrinks, the hero loses height, the secondary
     /// buttons step aside, then the facts card moves under the overview. Nothing is allowed to
     /// run past the page edge at any width.</summary>
@@ -133,12 +163,20 @@ public sealed partial class DetailsPage : Page
         _loading = true;
         Error.Visibility = Visibility.Collapsed;
         MainPanel.Visibility = Visibility.Collapsed;
-        SkeletonHost.Content = Skeletons.Details();
-        SkeletonHost.Visibility = Visibility.Visible;
 
         try
         {
-            var details = await App.Tmdb.GetDetailsAsync(_item.Kind, _item.Id);
+            var stale = App.Tmdb.StaleAnswers;
+            var load = App.Tmdb.GetDetailsAsync(_item.Kind, _item.Id);
+            // A page seen before opens at once. A placeholder would only flicker.
+            await Task.WhenAny(load, Task.Delay(120));
+            if (!load.IsCompleted && _active)
+            {
+                SkeletonHost.Content = Skeletons.Details();
+                SkeletonHost.Visibility = Visibility.Visible;
+            }
+
+            var details = await load;
             if (!_active)
             {
                 return;
@@ -159,6 +197,7 @@ public sealed partial class DetailsPage : Page
                     SeasonBox.SelectedItem = season;
                     _suppressSeasonChange = false;
                     await LoadSeasonAsync(season);
+                    UpdatePersonalState();
                 }
             }
 
@@ -166,6 +205,13 @@ public sealed partial class DetailsPage : Page
             {
                 _autoPlay = false;
                 await PlayCurrentAsync();
+                return;
+            }
+
+            _ = PrepareAsync();
+            if (App.Tmdb.StaleAnswers > stale)
+            {
+                _ = RefreshQuietlyAsync(details);
             }
         }
         catch (Exception error)
@@ -185,6 +231,51 @@ public sealed partial class DetailsPage : Page
         }
     }
 
+    /// <summary>Finds the stream Play would use while the page is being read, so Play is
+    /// close to instant. A page only passed through is left alone.</summary>
+    private async Task PrepareAsync()
+    {
+        await Task.Delay(500);
+        if (_active && _details?.AirDate is { } released && released <= DateOnly.FromDateTime(DateTime.Today) &&
+            NextRequest() is { } request && App.Playback.FindDownload(request.Key) is null)
+        {
+            await App.Finder.WarmAsync(request.Identity, App.Playback.Wish);
+        }
+    }
+
+    /// <summary>The page was drawn from an old copy. Once the new one is in, show it if a new
+    /// episode or season has come out since.</summary>
+    private async Task RefreshQuietlyAsync(MediaDetails shown)
+    {
+        await Task.Delay(3000);
+        if (!_active)
+        {
+            return;
+        }
+
+        try
+        {
+            var fresh = await App.Tmdb.GetDetailsAsync(shown.Kind, shown.Id);
+            if (_active && (fresh.NumberOfEpisodes != shown.NumberOfEpisodes || fresh.Status != shown.Status ||
+                            fresh.LastEpisode?.Id != shown.LastEpisode?.Id))
+            {
+                _details = fresh;
+                Populate(fresh);
+                if (ChooseSeason(fresh) is { } season && fresh.Kind == MediaKind.Tv)
+                {
+                    _suppressSeasonChange = true;
+                    SeasonBox.SelectedItem = season;
+                    _suppressSeasonChange = false;
+                    await LoadSeasonAsync(season);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // The older copy stays on screen.
+        }
+    }
+
     private void Populate(MediaDetails details)
     {
         TitleText.Text = details.Title;
@@ -193,6 +284,7 @@ public sealed partial class DetailsPage : Page
         MetaText.Text = BuildMeta(details);
         OverviewText.Text = string.IsNullOrWhiteSpace(details.Overview) ? "No overview yet." : details.Overview;
         GenreList.ItemsSource = details.Genres;
+        _ = App.Images.WarmAsync(details.Cast.Take(30).Select(person => person.ProfileUrl));
         Art.SetSource(PosterImage, details.PosterUrl ?? _item?.PosterUrl);
         Art.SetSource(BackdropImage, details.BackdropUrl ?? _item?.BackdropUrl);
 
@@ -313,24 +405,25 @@ public sealed partial class DetailsPage : Page
         EpisodeList.ItemsSource = null;
         EpisodeList.Visibility = Visibility.Collapsed;
         EpisodeError.Visibility = Visibility.Collapsed;
-        EpisodeSkeleton.Content = Skeletons.Rows(6);
-        EpisodeSkeleton.Visibility = Visibility.Visible;
 
         try
         {
-            var full = await App.Tmdb.GetSeasonAsync(_details.Id, season.SeasonNumber);
+            var load = App.Tmdb.GetSeasonAsync(_details.Id, season.SeasonNumber);
+            await Task.WhenAny(load, Task.Delay(120));
+            if (!load.IsCompleted)
+            {
+                EpisodeSkeleton.Content = Skeletons.Rows(6);
+                EpisodeSkeleton.Visibility = Visibility.Visible;
+            }
+
+            var full = await load;
             if (request != _seasonRequest || !_active)
             {
                 return;
             }
 
             _season = full;
-            _episodeCards = full.Episodes
-                .Select(episode => new EpisodeCard(
-                    episode,
-                    App.Library.GetProgress(MediaKey.Of(MediaKind.Tv, _details.Id, full.SeasonNumber, episode.EpisodeNumber))))
-                .ToArray();
-            EpisodeList.ItemsSource = _episodeCards;
+            ShowEpisodes();
             EpisodeList.Visibility = _episodeCards.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             EpisodeSkeleton.Visibility = Visibility.Collapsed;
             EpisodeError.Visibility = Visibility.Collapsed;
@@ -358,11 +451,26 @@ public sealed partial class DetailsPage : Page
         await LoadSeasonAsync(season);
     }
 
+    private void ShowEpisodes()
+    {
+        if (_details is null || _season is null)
+        {
+            return;
+        }
+
+        _episodeCards = _season.Episodes
+            .Select(episode => new EpisodeCard(
+                episode,
+                App.Library.GetProgress(MediaKey.Of(MediaKind.Tv, _details.Id, _season.SeasonNumber, episode.EpisodeNumber))))
+            .ToArray();
+        EpisodeList.ItemsSource = _episodeCards;
+    }
+
     private void OnEpisodeClick(object sender, ItemClickEventArgs args)
     {
         if (args.ClickedItem is EpisodeCard card)
         {
-            _ = PlayEpisodeAsync(card);
+            PlayEpisode(card);
         }
     }
 
@@ -370,80 +478,69 @@ public sealed partial class DetailsPage : Page
     {
         if (sender is FrameworkElement { Tag: EpisodeCard card })
         {
-            _ = PlayEpisodeAsync(card);
+            PlayEpisode(card);
         }
     }
 
-    private async Task PlayEpisodeAsync(EpisodeCard card)
+    private void PlayEpisode(EpisodeCard card)
     {
-        if (_details is null || _season is null)
+        if (card.IsUpcoming)
         {
+            App.Shell?.Note($"This episode comes out on {card.AirDateText}.");
             return;
         }
 
-        var progress = App.Library.GetProgress(MediaKey.Of(MediaKind.Tv, _details.Id, _season.SeasonNumber, card.Episode.EpisodeNumber));
-        var start = progress is { IsFinished: false } && progress.PositionSeconds > 15
-            ? progress.PositionSeconds
-            : 0;
-
-        var run = _season.Episodes
-            .Select(episode => new PlayableEpisode(
-                _season.SeasonNumber,
-                episode.EpisodeNumber,
-                episode.Name,
-                episode.StillPath,
-                episode.RuntimeMinutes))
-            .ToArray();
-
-        var request = PlaybackRequest.ForEpisode(_details, _season, card.Episode, run, start);
-        Navigator.OpenWatch(request);
-        await Task.CompletedTask;
+        if (RequestFor(card.Episode) is { } request)
+        {
+            Navigator.OpenWatch(request);
+        }
     }
 
-    private async Task PlayCurrentAsync()
+    private PlaybackRequest? RequestFor(Episode episode) => _details is null || _season is null
+        ? null
+        : PlaybackRequest.ForEpisode(_details, _season, episode, PlaybackRequest.Run(_season));
+
+    /// <summary>What Play means right now: the film, the episode to resume, or the first one not
+    /// watched in the season on screen.</summary>
+    private PlaybackRequest? NextRequest()
     {
         if (_details is null)
         {
-            return;
+            return null;
         }
 
         if (_details.Kind == MediaKind.Movie)
         {
-            var progress = App.Library.GetProgress(_details.Key);
-            var start = progress is { IsFinished: false } && progress.PositionSeconds > 15
-                ? progress.PositionSeconds
-                : 0;
-            Navigator.OpenWatch(PlaybackRequest.ForMovie(_details, start));
-            return;
+            return PlaybackRequest.ForMovie(_details);
         }
 
-        _lastProgress = App.Library.ContinueWatching.FirstOrDefault(progress =>
-            progress.Kind == MediaKind.Tv && progress.TmdbId == _details.Id);
-
-        if (_lastProgress is not null && _season is not null && _lastProgress.Season == _season.SeasonNumber)
+        var resume = App.Library.ContinueWatching.FirstOrDefault(item =>
+            item.Kind == MediaKind.Tv && item.TmdbId == _details.Id);
+        if (resume is not null && resume.Season != _season?.SeasonNumber)
         {
-            var card = _episodeCards.FirstOrDefault(item => item.Episode.EpisodeNumber == _lastProgress.Episode);
-            if (card is not null)
-            {
-                await PlayEpisodeAsync(card);
-                return;
-            }
+            return PlaybackRequest.FromProgress(resume);
         }
 
-        if (_season?.Episodes.FirstOrDefault() is { } first)
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var aired = _season?.Episodes.Where(episode => episode.AirDate is null || episode.AirDate <= today).ToArray() ?? [];
+        var episode = aired.FirstOrDefault(item => item.EpisodeNumber == resume?.Episode)
+                      ?? aired.FirstOrDefault(item => !App.Library.IsWatched(MediaKind.Tv, _details.Id, item.SeasonNumber, item.EpisodeNumber))
+                      ?? aired.FirstOrDefault();
+        return episode is null ? null : RequestFor(episode);
+    }
+
+    private Task PlayCurrentAsync()
+    {
+        if (NextRequest() is { } request)
         {
-            var card = _episodeCards.FirstOrDefault(item => item.Episode.EpisodeNumber == first.EpisodeNumber);
-            if (card is not null)
-            {
-                await PlayEpisodeAsync(card);
-                return;
-            }
+            Navigator.OpenWatch(request);
+        }
+        else
+        {
+            App.Shell?.Note("There is nothing to watch here yet.");
         }
 
-        if (_lastProgress is not null)
-        {
-            Navigator.OpenWatch(PlaybackRequest.FromProgress(_lastProgress));
-        }
+        return Task.CompletedTask;
     }
 
     private void UpdatePersonalState()
@@ -463,17 +560,19 @@ public sealed partial class DetailsPage : Page
 
         if (_lastProgress is not null)
         {
-            PlayText.Text = "Resume";
-            PlayDetail.Text = string.IsNullOrWhiteSpace(_lastProgress.EpisodeLine)
-                ? Format.Remaining(_lastProgress.RemainingSeconds)
-                : $"{_lastProgress.EpisodeLine}  \u00B7  {Format.Remaining(_lastProgress.RemainingSeconds)}";
+            PlayText.Text = _lastProgress.IsUpNext ? "Play next episode" : "Resume";
+            PlayDetail.Text = _lastProgress.IsUpNext
+                ? _lastProgress.EpisodeLine
+                : _lastProgress.Kind == MediaKind.Movie
+                    ? Format.Remaining(_lastProgress.RemainingSeconds)
+                    : $"{_lastProgress.EpisodeLine}  \u00B7  {Format.Remaining(_lastProgress.RemainingSeconds)}";
         }
         else
         {
-            PlayText.Text = _details.Kind == MediaKind.Movie ? "Play" : "Play first episode";
+            PlayText.Text = "Play";
             PlayDetail.Text = _details.Kind == MediaKind.Movie
                 ? (_details.RuntimeText is { Length: > 0 } runtime ? runtime : "")
-                : (_details.NumberOfSeasons is > 0 ? $"{_details.NumberOfSeasons} seasons" : "");
+                : (NextRequest()?.EpisodeLine ?? "");
         }
 
     }
@@ -563,7 +662,7 @@ public sealed partial class DetailsPage : Page
             episode.EpisodeNumber);
     }
 
-    private async Task EnqueueDownloadAsync(
+    private Task EnqueueDownloadAsync(
         MediaIdentity identity,
         string? episodeTitle,
         int season,
@@ -571,36 +670,20 @@ public sealed partial class DetailsPage : Page
     {
         if (_details is null)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        var wasEnabled = DownloadButton.IsEnabled;
-        DownloadButton.IsEnabled = false;
-        try
-        {
-            var entry = await App.Downloads.EnqueueAsync(new DownloadRequest(
-                identity,
-                _details.Title,
-                episodeTitle,
-                _details.PosterPath,
-                _details.BackdropPath));
-            App.Shell?.Note($"Download queued: {entry.Title}{(string.IsNullOrWhiteSpace(entry.EpisodeLine) ? "" : " \u00B7 " + entry.EpisodeLine)}.");
-        }
-        catch (DownloadException error)
-        {
-            App.Shell?.Note(error.Message, InfoBarSeverity.Warning, "Download");
-        }
-        catch (Exception error)
-        {
-            App.Shell?.Note(ErrorText.Describe(error), InfoBarSeverity.Error, "Download");
-        }
-        finally
-        {
-            DownloadButton.IsEnabled = wasEnabled;
-        }
+        var entry = App.Downloads.Enqueue(new DownloadRequest(
+            identity,
+            _details.Title,
+            episodeTitle,
+            _details.PosterPath,
+            _details.BackdropPath));
+        App.Shell?.Note($"Downloading {entry.Title}{(season > 0 ? " \u00B7 " + entry.EpisodeLine : "")}. It will be in Downloads when it is ready.");
+        return Task.CompletedTask;
     }
 
-    private async void OnEpisodeContextRequested(UIElement sender, Microsoft.UI.Xaml.Input.ContextRequestedEventArgs args)
+    private void OnEpisodeContextRequested(UIElement sender, Microsoft.UI.Xaml.Input.ContextRequestedEventArgs args)
     {
         if (FindContext<EpisodeCard>(args.OriginalSource as DependencyObject) is not { } card)
         {
@@ -609,12 +692,27 @@ public sealed partial class DetailsPage : Page
 
         var menu = new MenuFlyout();
         var play = new MenuFlyoutItem { Text = "Play episode", Icon = new FontIcon { Glyph = "\uE768" } };
-        play.Click += (_, _) => _ = PlayEpisodeAsync(card);
+        play.Click += (_, _) => PlayEpisode(card);
         menu.Items.Add(play);
 
         var download = new MenuFlyoutItem { Text = "Download episode", Icon = new FontIcon { Glyph = "\uE896" } };
         download.Click += (_, _) => _ = DownloadEpisodeAsync(card);
         menu.Items.Add(download);
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var mark = new MenuFlyoutItem
+        {
+            Text = card.Watched ? "Mark as not watched" : "Mark as watched",
+            Icon = new FontIcon { Glyph = card.Watched ? "\uE711" : "\uE73E" },
+        };
+        mark.Click += (_, _) => MarkWatched([card.Episode], !card.Watched);
+        menu.Items.Add(mark);
+        if (_season?.Episodes.TakeWhile(episode => episode.EpisodeNumber <= card.Episode.EpisodeNumber).ToArray() is { Length: > 1 } before)
+        {
+            var upTo = new MenuFlyoutItem { Text = "Mark all up to here as watched" };
+            upTo.Click += (_, _) => MarkWatched(before, true);
+            menu.Items.Add(upTo);
+        }
 
         if (sender is FrameworkElement host)
         {

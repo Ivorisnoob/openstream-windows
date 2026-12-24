@@ -7,7 +7,8 @@
     <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
     <RootNamespace>OpenStream</RootNamespace>
     <AssemblyName>OpenStream</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
@@ -40,11 +41,30 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <TargetPath>Assets\icon.png</TargetPath>
     </Content>
+    <!-- The player. scripts/get-libmpv.ps1 fetches it; it is too large for git. -->
+    <Content Include="..\..\native\libmpv-2.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>libmpv-2.dll</TargetPath>
+    </Content>
+    <Content Include="Assets\licenses.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>licenses.txt</TargetPath>
+    </Content>
     <Content Include="Assets\extensions.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <TargetPath>Assets\extensions.json</TargetPath>
     </Content>
   </ItemGroup>
+
+  <!-- The TMDB key a release is built with. The installer script sets it for the build from the
+       Android project's local.properties; it is never written in this repository. -->
+  <ItemGroup Condition="'$(OpenStreamTmdbKey)' != ''">
+    <AssemblyMetadata Include="TmdbKey" Value="$(OpenStreamTmdbKey)" />
+  </ItemGroup>
+
+  <Target Name="OpenStreamCheckPlayer" BeforeTargets="PrepareForBuild" Condition="!Exists('..\..\native\libmpv-2.dll')">
+    <Error Text="native\libmpv-2.dll is missing. Run scripts\get-libmpv.ps1 first." />
+  </Target>
 
   <!-- The XAML compiler only copies compiled .xbf files, and the resource index, to the build
        output. A published unpackaged build needs both next to the executable. -->

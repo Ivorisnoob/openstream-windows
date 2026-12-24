@@ -1,6 +1,7 @@
 namespace OpenStream.Core.Services;
 
-/// <summary>TMDB stores a path, not a URL. Ask for the size actually drawn.</summary>
+/// <summary>TMDB stores a path, not a URL. Every page asks for the same size, so a picture saved by
+/// one is there for the others; the drawn size is chosen when it is decoded.</summary>
 public static class TmdbImage
 {
     private const string Base = "https://image.tmdb.org/t/p/";

@@ -22,7 +22,13 @@ public sealed partial class ShelvesView : UserControl
     public IReadOnlyList<ShelfView> Shelves
     {
         get => ShelfList.ItemsSource as IReadOnlyList<ShelfView> ?? [];
-        set => ShelfList.ItemsSource = value;
+        set
+        {
+            ShelfList.ItemsSource = value;
+            // The cards further along are fetched before anyone scrolls to them.
+            _ = App.Images.WarmAsync(value.SelectMany(shelf => shelf.Cards.Select(card =>
+                shelf.Style == Core.Models.ShelfStyle.Landscape ? card.BackdropUrl : card.PosterUrl)));
+        }
     }
 
     private void OnCardClick(object sender, ItemClickEventArgs args)

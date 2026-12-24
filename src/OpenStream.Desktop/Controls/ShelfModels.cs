@@ -5,6 +5,8 @@ namespace OpenStream.Controls;
 /// <summary>One card on a shelf, with the rank a Top 10 row needs.</summary>
 public sealed class ShelfCard
 {
+    public override string ToString() => Media.Title;
+
     public ShelfCard(MediaItem media, ShelfStyle style, int rank = 0)
     {
         Media = media;

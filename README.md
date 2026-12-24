@@ -1,7 +1,7 @@
 # OpenStream for Windows
 
 A native **WinUI 3 / Windows App SDK** client for OpenStream: movies, series and anime
-from TMDB, streamed through the same source catalog the Android build uses.
+from TMDB, played from the same source catalog the Android build uses.
 
 It follows the Windows design standard set by the KODA Windows sibling: native Fluent
 controls, Mica, a real title bar, `NavigationView`, dense catalog rows, covers as the only
@@ -9,28 +9,22 @@ decoration, and loading, empty and error states in the shape of the page they re
 
 ## Install
 
-See **[INSTALL.md](INSTALL.md)** for the installer steps, where the app is installed, the
-TMDB key it needs on first launch, uninstalling and the portable option.
+See **[INSTALL.md](INSTALL.md)** for the installer steps, where the app is installed,
+uninstalling and the portable option.
 
-In short: download `artifacts/installer/OpenStream-0.1.0-win-x64.msi`, double-click
+In short: download `artifacts/installer/OpenStream-0.2.0-win-x64.msi`, double-click
 it, and choose an install folder (default `%LOCALAPPDATA%\Programs\OpenStream`, no
 administrator rights). The portable zip is also built.
 
 ## What is here
 
-- **Home** with a trending hero, Continue watching, a ranked Top 10, new episodes, popular
-  films and series, anime, and a critically acclaimed row.
-- **Browse** by film or series, genre and sort.
-- **Search** as you type, with recent searches and a type filter.
-- **Title pages** with backdrop, cast, seasons and episodes, trailers, ratings, facts,
-  Watch Later, downloads and similar titles.
-- **Player** with one `MediaPlayer` for the app, a mini bar that keeps playing while you
-  browse, source and quality switching, subtitles from the source, skip, volume, theater
-  mode and window full screen.
-- **Watch Later**, **History** and **Downloads** kept locally, and **Settings** with a real
-  search over every setting.
-- The official catalog's direct Videasy engine (still named `vidking-direct` in the catalog)
-  is ported to C#: seed, encrypted payload, sources and subtitles.
+- **Home**, **Browse**, **Search**, title pages, **Watch Later**, **Calendar**, **History** and **Downloads**.
+- **Player** built on libmpv, so MKV, HEVC, AV1, Dolby and DTS need nothing installed. Quality, sound language,
+  subtitles (from the film, online or a file), skip intro and credits, next episode, sleep timer.
+- **Quiet by design**: the stream is looked for while a title page is being read, links are checked before use, and a
+  dead one is replaced at the same position without a message.
+- **Windows features**: a small window that stays on top, media keys, taskbar progress, drag and drop, and
+  "Open with" for video files.
 
 ## Requirements
 
@@ -42,6 +36,7 @@ administrator rights). The portable zip is also built.
 ## Build and run
 
 ```powershell
+.\scripts\get-libmpv.ps1   # once: the player library, about 100 MB
 dotnet build src\OpenStream.Desktop\OpenStream.Desktop.csproj -p:Platform=x64
 dotnet test tests\OpenStream.Core.Tests\OpenStream.Core.Tests.csproj
 ```
@@ -61,8 +56,8 @@ Build the installer (and portable zip):
 It publishes the self-contained app and writes:
 
 ```text
-artifacts\installer\OpenStream-0.1.0-win-x64.msi
-artifacts\OpenStream-0.1.0-win-x64-portable.zip
+artifacts\installer\OpenStream-0.2.0-win-x64.msi
+artifacts\OpenStream-0.2.0-win-x64-portable.zip
 ```
 
 The MSI is per-user: no administrator prompt, default install folder
@@ -71,34 +66,24 @@ folder before installing, plus Start Menu and desktop shortcuts and an Installed
 
 ## TMDB key
 
-Metadata needs a TMDB key. OpenStream resolves it in this order:
+Looked for in this order: `TMDB_API_KEY` in the environment, a key saved in **Settings > Advanced** (kept in Windows
+Credential Manager), the key built into a release, then a `local.properties` file in this folder or one above it.
 
-1. `TMDB_API_KEY` or `OPENSTREAM_TMDB_KEY` in the environment.
-2. A key saved from **Settings > Metadata** in Windows Credential Manager.
-3. A `local.properties` file (`TMDB_API_KEY`) in this folder or one above it. This is a
-   development convenience only.
-4. TMDB's shared `DEMO_KEY`, which is heavily rate limited.
-
-Get a free key at <https://www.themoviedb.org/settings/api>.
-
-The key is never written to the settings JSON. Settings stores everything else in
-`%LOCALAPPDATA%\OpenStream\settings.json`. Set `OPENSTREAM_DATA` to run the app against a
-different data folder.
+`scripts/build-installer.ps1` reads the key from the Android project's `local.properties` (or `-KeyFile`) and builds it
+into the app. It is never written in this repository. Like the one in the Android app, it can be extracted.
 
 ## Sources
 
-`Assets/extensions.json` is the official catalog. On Windows the `vidking-direct` engine is
-implemented in `OpenStream.Core`; the other engines in the catalog (anime sites, web embeds
-and Stremio add-ons) are listed in Settings but marked unavailable until they are ported.
+`Assets/extensions.json` is the catalog. `StreamResolver` asks the enabled sources, `LinkProbe` checks that a link is
+really a video, and `StreamFinder` runs one shared search per title and hands out the next best link when one fails.
+`RemoteFile` reads plain files for the player: start and index together, and on again after a dropped connection.
 
-The old `api.speedracelight.com` routes are dead. The direct engine now uses the current
-Videasy backend (`api.wecollege.net` seed plus city lanes such as `miami`, `boise`,
-`vegas`), with the same locally ported payload cipher. Override the base with
-`OPENSTREAM_VIDEASY_API` if it moves again. Each catalog provider maps to a lane:
-Yoru → `miami`, Cypher → `boise`, Breach → `vegas`, Neon → `oakland`, Vyse → `austin`.
+Stremio add-ons can be added in **Settings > Advanced**.
 
-Streams are resolved by every enabled source in parallel with a 25 second per-source
-timeout. Failures are shown in the player's error details instead of becoming a modal.
+## Caching
+
+Under `%LOCALAPPDATA%\OpenStream\cache`. Saved TMDB answers are shown at once and refreshed behind. Pictures are kept on
+disk (up to 600 MB, the least used go first) and decoded ones in memory (`Helpers/Art.cs`).
 
 ## Downloads
 
@@ -127,7 +112,12 @@ core services own the network and the files, and playback lives in one service.
 | `Ctrl+R` | Refresh the current page |
 | `Space` | Play or pause |
 | `Alt+Left` | Back |
-| `J` / `L` | Back or ahead 10 seconds in the player |
+| `Left` / `Right`, `J` / `L` | Back or ahead 10 seconds in the player |
+| `Up` / `Down` | Volume |
+| `N` | Next episode |
+| `S` | Skip the intro or credits |
+| `P` | Small window on top |
+| `Ctrl+O` | Open a video file |
 | `M` | Mute |
 | `C` | Captions menu |
 | `T` | Theater mode |
@@ -136,8 +126,8 @@ core services own the network and the files, and playback lives in one service.
 
 ## Known gaps
 
-- Source engines other than `vidking-direct` are not ported yet.
-- DASH manifests are skipped; HLS and direct MP4 are played.
-- HLS streams are not downloadable, so downloads are usually unavailable.
-- The Windows app has no casting or TV mode yet.
+- Not here yet from Android: the web players (Jett, Sova, Phoenix, Astra, Iso, Waylay), the anime engines Re:Anime,
+  AnimeGG and AniPM, profiles, custom lists, casting, translations, statistics and new-episode notifications.
+- Adaptive (HLS) streams play but cannot be downloaded.
 - The MSI is unsigned, so SmartScreen may warn on first run.
+

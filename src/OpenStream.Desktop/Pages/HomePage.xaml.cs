@@ -21,6 +21,8 @@ public sealed partial class HomePage : Page, IRefreshable
     private bool _loaded;
     private bool _loading;
     private bool _heroPaused;
+    private DateTimeOffset _loadedAt;
+    private string _shown = "";
 
     public HomePage()
     {
@@ -40,7 +42,7 @@ public sealed partial class HomePage : Page, IRefreshable
         App.Library.ProgressChanged += OnLibraryChanged;
         RefreshContinueWatching();
         _heroTimer.Start();
-        if (!_loaded && !_loading)
+        if (!_loaded || DateTimeOffset.UtcNow - _loadedAt > TimeSpan.FromHours(3))
         {
             _ = LoadAsync(forceRefresh: false);
         }
@@ -65,7 +67,10 @@ public sealed partial class HomePage : Page, IRefreshable
         RefreshButton.IsEnabled = false;
         Error.Visibility = Visibility.Collapsed;
 
-        if (!_loaded)
+        var stale = App.Tmdb.StaleAnswers;
+        var load = App.Home.LoadAsync(forceRefresh);
+        await Task.WhenAny(load, Task.Delay(150));
+        if (!_loaded && !load.IsCompleted)
         {
             SkeletonHost.Content = Skeletons.Home();
             SkeletonHost.Visibility = Visibility.Visible;
@@ -76,13 +81,28 @@ public sealed partial class HomePage : Page, IRefreshable
 
         try
         {
-            var feed = await App.Home.LoadAsync(forceRefresh);
+            var feed = await load;
             if (!IsLoaded)
             {
                 return;
             }
 
+            _loadedAt = DateTimeOffset.UtcNow;
+            if (App.Tmdb.StaleAnswers > stale)
+            {
+                // Drawn from the last visit. The new rows are on their way.
+                _ = RefreshQuietlyAsync();
+            }
+
+            var content = string.Join(',', feed.Shelves.SelectMany(shelf => shelf.Items).Concat(feed.Hero).Select(item => item.Key));
+            if (_loaded && content == _shown)
+            {
+                return;
+            }
+
+            _shown = content;
             HeroFlip.ItemsSource = feed.Hero;
+            _ = App.Images.WarmAsync(feed.Hero.Select(item => item.BackdropUrl));
             HeroFrame.Visibility = feed.Hero.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             HeroSkeleton.Visibility = Visibility.Collapsed;
             DispatcherQueue.TryEnqueue(HideFlipViewButtons);
@@ -91,9 +111,6 @@ public sealed partial class HomePage : Page, IRefreshable
                 HeroFlip.SelectedIndex = 0;
                 BuildDots(feed.Hero.Count);
             }
-
-            WarningBar.Message = string.Join("  ", feed.Warnings.Take(3));
-            WarningBar.IsOpen = feed.Warnings.Count > 0;
 
             Shelves.Shelves = feed.Shelves
                 .Select(shelf => new ShelfView
@@ -130,6 +147,16 @@ public sealed partial class HomePage : Page, IRefreshable
         {
             _loading = false;
             RefreshButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>Swaps in the new rows, unless someone has already started browsing.</summary>
+    private async Task RefreshQuietlyAsync()
+    {
+        await Task.Delay(4000);
+        if (IsLoaded && Scroll.VerticalOffset < 40)
+        {
+            await LoadAsync(forceRefresh: false);
         }
     }
 
