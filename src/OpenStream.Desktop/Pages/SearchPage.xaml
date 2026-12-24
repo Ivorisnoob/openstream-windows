@@ -74,7 +74,7 @@
                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <GridView.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="172" ItemHeight="310" />
+                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="172" ItemHeight="326" />
                             </ItemsPanelTemplate>
                         </GridView.ItemsPanel>
                     </GridView>
@@ -94,7 +94,7 @@
                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <GridView.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="172" ItemHeight="310" />
+                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="172" ItemHeight="326" />
                             </ItemsPanelTemplate>
                         </GridView.ItemsPanel>
                     </GridView>
