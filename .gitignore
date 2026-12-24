@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+publish/
+artifacts/
+AppPackages/
+BundleArtifacts/
+
+# Visual Studio / Rider
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Local test data
+*.tmp
+*.log
+
+# Secrets and scratch
+local.properties
+.scratchpad/
