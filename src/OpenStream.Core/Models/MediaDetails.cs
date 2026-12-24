@@ -43,6 +43,12 @@ public sealed record MediaDetails
 
     public string? Certification { get; init; }
 
+    public string? OriginalLanguage { get; init; }
+
+    public Episode? NextEpisode { get; init; }
+
+    public Episode? LastEpisode { get; init; }
+
     public IReadOnlyList<Genre> Genres { get; init; } = [];
 
     public IReadOnlyList<Season> Seasons { get; init; } = [];

@@ -42,12 +42,13 @@ public sealed class ExtensionManifest
 
     public string EngineType => Engine.Type;
 
+    /// <summary>A Stremio add-on the user pasted in Settings.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsCustom { get; init; }
+
     public bool IsAvailableOnWindows =>
-        string.Equals(Engine.Type, "vidking-direct", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(Engine.Type, "stremio", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(Engine.Type, "anikoto", StringComparison.OrdinalIgnoreCase) ||
-        (string.Equals(Engine.Type, "web-embed", StringComparison.OrdinalIgnoreCase) &&
-         (Engine.MovieUrl?.Contains("2embed", StringComparison.OrdinalIgnoreCase) ?? false));
+        string.Equals(Engine.Type, "anikoto", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class ExtensionEngine
@@ -76,4 +77,5 @@ public sealed record SourceProviderInfo(
     string? Language,
     int Priority,
     bool Available,
-    bool Enabled);
+    bool Enabled,
+    bool IsCustom = false);

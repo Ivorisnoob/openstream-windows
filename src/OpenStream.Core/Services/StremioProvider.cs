@@ -105,7 +105,8 @@ public sealed class StremioProvider : IStreamProvider
                 }
 
                 var name = FirstNonEmpty(String(entry, "name"), String(entry, "title"));
-                var description = String(entry, "description") ?? "";
+                var description = String(entry, "description") ?? String(entry, "title") ?? "";
+                var streamHeaders = ReadHeaders(entry, headers);
                 var hint = $"{name} {description}";
                 var height = DetectHeight(hint);
                 var isHls = direct.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
@@ -121,8 +122,8 @@ public sealed class StremioProvider : IStreamProvider
                     QualityLabel = height > 0 ? StreamQuality.Label(height) : "Auto",
                     IsHls = isHls,
                     IsDownloadable = !isHls,
-                    Headers = headers,
-                    Subtitles = ReadSubtitles(entry, headers),
+                    Headers = streamHeaders,
+                    Subtitles = ReadSubtitles(entry, streamHeaders),
                 });
             }
 
@@ -167,6 +168,33 @@ public sealed class StremioProvider : IStreamProvider
         return identity.Kind == MediaKind.Tv
             ? $"{baseId}:{identity.Season}:{identity.Episode}"
             : baseId;
+    }
+
+    /// <summary>Some add-ons name the headers their links need, in
+    /// <c>behaviorHints.proxyHeaders.request</c>. Without them the link answers 403.</summary>
+    private static IReadOnlyDictionary<string, string> ReadHeaders(
+        JsonElement entry,
+        IReadOnlyDictionary<string, string> defaults)
+    {
+        if (!entry.TryGetProperty("behaviorHints", out var hints) || hints.ValueKind != JsonValueKind.Object ||
+            !hints.TryGetProperty("proxyHeaders", out var proxy) || proxy.ValueKind != JsonValueKind.Object ||
+            !proxy.TryGetProperty("request", out var wanted) || wanted.ValueKind != JsonValueKind.Object)
+        {
+            return defaults;
+        }
+
+        var headers = new Dictionary<string, string>(defaults, StringComparer.OrdinalIgnoreCase);
+        foreach (var header in wanted.EnumerateObject())
+        {
+            if (header.Value.ValueKind == JsonValueKind.String &&
+                header.Value.GetString() is { Length: > 0 } value &&
+                value.IndexOfAny(['\r', '\n']) < 0)
+            {
+                headers[header.Name] = value;
+            }
+        }
+
+        return headers;
     }
 
     private static IReadOnlyList<SubtitleTrack> ReadSubtitles(

@@ -122,7 +122,10 @@ public sealed class LibraryStore
             lock (_gate)
             {
                 return _progress.Values
-                    .Where(item => !item.IsFinished && item.PositionSeconds >= 15 && item.Fraction is > 0.01 and < 0.95)
+                    .Where(item => !item.IsFinished &&
+                                   (item.IsUpNext || (item.PositionSeconds >= 15 && item.Fraction is > 0.01 and < 0.95)))
+                    .GroupBy(item => MediaKey.Of(item.Kind, item.TmdbId))
+                    .Select(group => group.MaxBy(item => item.UpdatedAt)!)
                     .OrderByDescending(item => item.UpdatedAt)
                     .Take(20)
                     .Select(item => item.Clone())
@@ -177,6 +180,131 @@ public sealed class LibraryStore
             SaveHistoryFile();
         }
 
+        ProgressChanged?.Invoke();
+        HistoryChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Keeps a series in Continue watching after an episode ends, pointing at the next
+    /// one. An episode already started or finished is left as it is.</summary>
+    public void QueueNext(WatchProgress next)
+    {
+        lock (_gate)
+        {
+            if (_progress.TryGetValue(next.Key, out var existing) && !existing.IsUpNext)
+            {
+                return;
+            }
+
+            next.IsUpNext = true;
+            // A moment later than the episode that just ended, so it wins the row.
+            next.UpdatedAt = DateTimeOffset.UtcNow.AddMilliseconds(1);
+            _progress[next.Key] = next.Clone();
+            SaveProgressFile();
+        }
+
+        ProgressChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Marks episodes watched or not watched without adding them to History.</summary>
+    public void SetWatched(IEnumerable<WatchProgress> items, bool watched)
+    {
+        lock (_gate)
+        {
+            foreach (var item in items)
+            {
+                if (watched)
+                {
+                    var entry = item.Clone();
+                    entry.Completed = true;
+                    entry.IsUpNext = false;
+                    entry.UpdatedAt = DateTimeOffset.UtcNow;
+                    _progress[entry.Key] = entry;
+                }
+                else
+                {
+                    _progress.Remove(item.Key);
+                }
+            }
+
+            SaveProgressFile();
+        }
+
+        ProgressChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Every followed series and film: saved titles plus series with progress.</summary>
+    public IReadOnlyList<(MediaKind Kind, int TmdbId)> Followed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _watchLater.Select(item => (item.Kind, item.TmdbId))
+                    .Concat(_progress.Values.Where(item => item.Kind == MediaKind.Tv).Select(item => (item.Kind, item.TmdbId)))
+                    .Where(item => item.TmdbId > 0)
+                    .Distinct()
+                    .ToArray();
+            }
+        }
+    }
+
+    // Backup --------------------------------------------------------------
+
+    public LibraryBackup Export()
+    {
+        lock (_gate)
+        {
+            return new LibraryBackup
+            {
+                CreatedAt = DateTimeOffset.UtcNow,
+                WatchLater = [.. _watchLater],
+                Progress = _progress.Values.Select(item => item.Clone()).ToList(),
+                History = [.. _history],
+            };
+        }
+    }
+
+    /// <summary>Adds a backup to what is here. Nothing is removed, and for an episode in both,
+    /// the one watched most recently wins.</summary>
+    public void Import(LibraryBackup backup)
+    {
+        lock (_gate)
+        {
+            foreach (var item in backup.WatchLater.Where(item => !string.IsNullOrWhiteSpace(item.Key)))
+            {
+                if (!_watchLater.Any(entry => string.Equals(entry.Key, item.Key, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _watchLater.Add(item);
+                }
+            }
+
+            foreach (var item in backup.Progress.Where(item => !string.IsNullOrWhiteSpace(item.Key)))
+            {
+                if (!_progress.TryGetValue(item.Key, out var existing) || existing.UpdatedAt < item.UpdatedAt)
+                {
+                    _progress[item.Key] = item;
+                }
+            }
+
+            foreach (var item in backup.History.Where(item => !string.IsNullOrWhiteSpace(item.Id)))
+            {
+                if (!_history.Any(entry => string.Equals(entry.Id, item.Id, StringComparison.Ordinal)))
+                {
+                    _history.Add(item);
+                }
+            }
+
+            _watchLater.Sort((left, right) => right.AddedAt.CompareTo(left.AddedAt));
+            _history.Sort((left, right) => right.WatchedAt.CompareTo(left.WatchedAt));
+            SaveWatchLater();
+            SaveProgressFile();
+            SaveHistoryFile();
+        }
+
+        WatchLaterChanged?.Invoke();
         ProgressChanged?.Invoke();
         HistoryChanged?.Invoke();
         Changed?.Invoke();

@@ -67,10 +67,6 @@ public sealed record StreamSource
 
     public bool IsHls { get; init; }
 
-    /// <summary>Some web players disguise MPEG-TS segments as PNG images. The player has to
-    /// strip the wrapper before Media Foundation sees it.</summary>
-    public bool NeedsSegmentUnwrap { get; init; }
-
     public bool IsDownloadable { get; init; }
 
     public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
@@ -88,34 +84,19 @@ public sealed record StreamResolution
 
     public bool HasSources => Sources.Count > 0;
 
-    /// <summary>The source the player starts with: the best picture at or under the cap, but
-    /// a stream that advertises the listener's audio language beats a taller one that does not.
-    /// A lane can carry a single dub with no choice at all, so language is worth more than a
-    /// few extra pixels.</summary>
-    public StreamSource? Best(int capHeight, bool preferAdaptive = true, string? preferredAudioLanguage = null)
+    /// <summary>Every source in the order the player should try them. Sources at or under the
+    /// quality cap come first; among those, one that has the preferred audio language beats a
+    /// taller picture. Sources over the cap stay at the end, shortest first, as a last resort.</summary>
+    public IReadOnlyList<StreamSource> Ranked(int capHeight, string? preferredAudioLanguage = null)
     {
-        if (Sources.Count == 0)
-        {
-            return null;
-        }
-
-        IEnumerable<StreamSource> candidates = Sources;
-        if (capHeight > 0)
-        {
-            var capped = Sources.Where(source => source.Height <= 0 || source.Height <= capHeight).ToArray();
-            if (capped.Length > 0)
-            {
-                candidates = capped;
-            }
-        }
-
         var preferred = preferredAudioLanguage?.Trim() ?? "";
-        return candidates
-            .OrderByDescending(source => MatchesAudioLanguage(source, preferred) ? 1 : 0)
-            .ThenByDescending(source => source.Height)
-            .ThenByDescending(source => preferAdaptive && source.IsHls)
-            .ThenBy(source => source.ProviderName, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
+        bool Fits(StreamSource source) => capHeight <= 0 || source.Height <= capHeight;
+
+        return Sources
+            .OrderByDescending(Fits)
+            .ThenByDescending(source => MatchesAudioLanguage(source, preferred))
+            .ThenByDescending(source => Fits(source) ? source.Height : -source.Height)
+            .ToArray();
     }
 
     private static bool MatchesAudioLanguage(StreamSource source, string preferred)

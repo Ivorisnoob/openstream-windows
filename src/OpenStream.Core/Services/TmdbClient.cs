@@ -535,6 +535,9 @@ public sealed class TmdbClient
             Status = dto.Status,
             Homepage = dto.Homepage,
             ImdbId = dto.ExternalIds?.ImdbId,
+            OriginalLanguage = dto.OriginalLanguage,
+            NextEpisode = MapAiring(dto.NextEpisodeToAir),
+            LastEpisode = MapAiring(dto.LastEpisodeToAir),
             Genres = dto.Genres?.Select(genre => new Genre(genre.Id, genre.Name)).ToArray() ?? [],
             Seasons = dto.Seasons?
                 .Where(season => season.SeasonNumber >= 0)
@@ -567,6 +570,16 @@ public sealed class TmdbClient
                 : MapPage(dto.Recommendations, kind).Take(20).ToArray(),
         };
     }
+
+    private static Episode? MapAiring(TmdbEpisodeDto? dto) => dto is null ? null : new Episode
+    {
+        Id = dto.Id,
+        Name = dto.Name ?? "",
+        StillPath = dto.StillPath,
+        EpisodeNumber = dto.EpisodeNumber,
+        SeasonNumber = dto.SeasonNumber,
+        AirDate = ParseDate(dto.AirDate),
+    };
 
     private static Season MapSeasonSummary(TmdbSeasonDto season) => new()
     {

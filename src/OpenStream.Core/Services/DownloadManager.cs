@@ -232,21 +232,24 @@ public sealed class DownloadManager : IDisposable
 
     private async Task<StreamSource> ResolveSourceAsync(MediaIdentity identity, CancellationToken cancellation)
     {
-        var resolution = await _resolver.ResolveAsync(identity, _settings.Current.DisabledSources, cancellation);
-        var source = resolution.Sources
+        var resolution = await _resolver.ResolveAsync(identity, cancellation);
+        var settings = _settings.Current;
+        var files = resolution.Ranked(settings.StreamQualityCap, settings.PreferredAudioLanguage)
             .Where(item => item.IsDownloadable && !item.IsHls)
-            .OrderByDescending(item => item.Height)
-            .FirstOrDefault();
-
-        if (source is null)
+            .ToArray();
+        foreach (var source in files)
         {
-            throw new DownloadException(
-                resolution.Sources.Count == 0
-                    ? "No source could be found for this title."
-                    : "This title's streams are adaptive only. Downloads need a direct file source.");
+            if (await _resolver.Probe.CheckAsync(source, cancellation) == StreamHealth.Playable)
+            {
+                return source;
+            }
         }
 
-        return source;
+        throw new DownloadException(resolution.Sources.Count == 0
+            ? "No source could be found for this title."
+            : files.Length == 0
+                ? "This title's streams are adaptive only. Downloads need a direct file source."
+                : "Every file link for this title is dead right now. Try again later.");
     }
 
     private void StartWorker()
@@ -365,6 +368,13 @@ public sealed class DownloadManager : IDisposable
             throw new DownloadException($"The server returned HTTP {(int)response.StatusCode}.");
         }
 
+        // A link that expired often answers 200 with a web page. That must never become the film.
+        if (response.Content.Headers.ContentType?.MediaType is { } type &&
+            type.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DownloadException("The link has expired. Remove this download and start it again.");
+        }
+
         var append = existing > 0 && response.StatusCode == HttpStatusCode.PartialContent;
         if (!append)
         {
@@ -373,6 +383,13 @@ public sealed class DownloadManager : IDisposable
         }
 
         var total = response.Content.Headers.ContentLength ?? 0;
+        var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(part))!).AvailableFreeSpace;
+        if (total > 0 && free < total + (500L * 1024 * 1024))
+        {
+            throw new DownloadException(
+                $"Not enough space. This needs {DownloadEntry.FormatBytes(total)} and {DownloadEntry.FormatBytes(free)} is free.");
+        }
+
         lock (_gate)
         {
             entry.TotalBytes = total > 0 ? total + existing : 0;
@@ -413,6 +430,11 @@ public sealed class DownloadManager : IDisposable
 
         await output.FlushAsync(cancellation);
         output.Close();
+
+        if (total > 0 && entry.DownloadedBytes < total + existing)
+        {
+            throw new DownloadException("The connection dropped before the file was complete. Resume to carry on.");
+        }
 
         lock (_gate)
         {

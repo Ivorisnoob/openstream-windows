@@ -28,6 +28,8 @@ public static class DataPaths
 
     public static string HomeCacheFile => Path.Combine(CacheFolder, "home.json");
 
+    public static string SubtitlesFolder => Path.Combine(CacheFolder, "subtitles");
+
     public static string CrashLog => Path.Combine(Root, "crash.log");
 
     public static string SecretsFile => Path.Combine(Root, "secrets.dat");

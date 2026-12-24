@@ -4,66 +4,69 @@ using OpenStream.Core.Models;
 namespace OpenStream.Core.Services;
 
 /// <summary>
-/// The bundled source catalog. On Windows the direct Vidking engine is the one that can run
-/// without a WebView; the catalog's other engines are still listed so nobody wonders where
-/// they went.
+/// The source catalog. The bundled file is a copy of the one Android publishes, so a source
+/// retired there (status 0) disappears here as well. Stremio add-ons the user pasted in
+/// Settings are listed after it.
 /// </summary>
 public sealed class ExtensionCatalog
 {
+    /// <summary>Android backs its direct sources up with web players that need a hidden
+    /// browser. Windows has none, so this optional add-on is on by default as the backup.</summary>
+    private static readonly string[] WindowsDefaults = ["yastream"];
+
     private readonly List<ExtensionManifest> _manifests;
 
     public ExtensionCatalog(string? path = null)
     {
-        var file = path ?? Path.Combine(AppContext.BaseDirectory, "Assets", "extensions.json");
-        _manifests = Load(file);
+        _manifests = Load(path ?? Path.Combine(AppContext.BaseDirectory, "Assets", "extensions.json"));
     }
 
     public IReadOnlyList<ExtensionManifest> Manifests => _manifests;
 
-    public IReadOnlyList<ExtensionManifest> DefaultProviders => _manifests
-        .Where(manifest => manifest.InstalledByDefault && manifest.IsAvailableOnWindows)
-        .OrderBy(manifest => manifest.Engine.Priority)
-        .ToArray();
+    public static bool IsOnByDefault(ExtensionManifest manifest) =>
+        manifest.IsAvailableOnWindows &&
+        (manifest.InstalledByDefault || WindowsDefaults.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase));
 
-    public IReadOnlyList<VidkingServerSpec> ServerSpecs(IReadOnlyCollection<string> disabled)
-    {
-        return DefaultProviders
-            .Where(manifest => !disabled.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase))
-            .Select(manifest => new VidkingServerSpec(
-                manifest.Id,
-                manifest.Name,
-                manifest.Engine.Endpoint,
-                manifest.Engine.Priority,
-                manifest.Engine.Language,
-                manifest.Engine.QualityFilter))
-            .ToArray();
-    }
+    public static bool IsEnabled(ExtensionManifest manifest, AppSettings settings) =>
+        manifest.IsAvailableOnWindows &&
+        !settings.DisabledSources.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase) &&
+        (IsOnByDefault(manifest) ||
+         manifest.IsCustom ||
+         settings.EnabledSources.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>Everything the resolver should try, whatever engine it speaks. The player
-    /// builds one provider per manifest, so a new engine only needs a branch there.</summary>
-    public IReadOnlyList<ExtensionManifest> EnabledManifests(IReadOnlyCollection<string> disabled)
-    {
-        return DefaultProviders
-            .Where(manifest => !disabled.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase))
-            .ToArray();
-    }
-
-    public IReadOnlyList<SourceProviderInfo> ProviderInfos(IReadOnlyCollection<string> disabled) =>
-        _manifests
+    /// <summary>Everything the resolver should try, in order.</summary>
+    public IReadOnlyList<ExtensionManifest> EnabledManifests(AppSettings settings) =>
+        All(settings)
+            .Where(manifest => IsEnabled(manifest, settings))
             .OrderBy(manifest => manifest.Engine.Priority)
+            .ToArray();
+
+    public IReadOnlyList<SourceProviderInfo> ProviderInfos(AppSettings settings) =>
+        All(settings)
+            .OrderByDescending(manifest => manifest.IsAvailableOnWindows)
+            .ThenBy(manifest => manifest.Engine.Priority)
             .ThenBy(manifest => manifest.Name, StringComparer.CurrentCulture)
             .Select(manifest => new SourceProviderInfo(
                 manifest.Id,
                 manifest.Name,
                 manifest.Description,
                 manifest.Engine.Type,
-                manifest.Engine.Language,
+                manifest.Language ?? manifest.Engine.Language,
                 manifest.Engine.Priority,
                 manifest.IsAvailableOnWindows,
-                manifest.IsAvailableOnWindows &&
-                manifest.InstalledByDefault &&
-                !disabled.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase)))
+                IsEnabled(manifest, settings),
+                manifest.IsCustom))
             .ToArray();
+
+    private IEnumerable<ExtensionManifest> All(AppSettings settings) =>
+        _manifests.Concat(settings.CustomAddons.Select((addon, index) => new ExtensionManifest
+        {
+            Id = addon.Id,
+            Name = addon.Name,
+            Description = addon.Url,
+            IsCustom = true,
+            Engine = new ExtensionEngine { Type = "stremio", Endpoint = addon.Url, Priority = 200 + index },
+        }));
 
     private static List<ExtensionManifest> Load(string path)
     {
@@ -71,55 +74,14 @@ public sealed class ExtensionCatalog
         {
             if (File.Exists(path))
             {
-                var text = File.ReadAllText(path);
-                var catalog = JsonSerializer.Deserialize<ExtensionCatalogFile>(text, JsonFile.Catalog);
-                if (catalog?.Extensions is { Count: > 0 })
-                {
-                    return catalog.Extensions;
-                }
+                var catalog = JsonSerializer.Deserialize<ExtensionCatalogFile>(File.ReadAllText(path), JsonFile.Catalog);
+                return catalog?.Extensions.Where(manifest => manifest.Status != 0).ToList() ?? [];
             }
         }
-        catch (JsonException)
-        {
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
         {
         }
 
-        // The asset should always be next to the app; this keeps a broken copy usable.
-        return Fallback;
+        return [];
     }
-
-    private static readonly List<ExtensionManifest> Fallback =
-    [
-        Manifest("yoru", "Yoru", "cdn/sources-with-title", 0),
-        Manifest("cypher", "Cypher", "downloader2/sources-with-title", 1),
-        Manifest("breach", "Breach", "m4uhd/sources-with-title", 2),
-        Manifest("neon", "Neon", "vsrc/sources-with-title", 3),
-        Manifest("vyse", "Vyse", "hdmovie/sources-with-title", 4, "English"),
-        Manifest("killjoy", "Killjoy", "meine/sources-with-title", 5, "german"),
-    ];
-
-    private static ExtensionManifest Manifest(
-        string id,
-        string name,
-        string endpoint,
-        int priority,
-        string? language = null) => new()
-    {
-        Id = id,
-        Name = name,
-        VersionCode = 1,
-        InstalledByDefault = true,
-        Engine = new ExtensionEngine
-        {
-            Type = "vidking-direct",
-            Endpoint = endpoint,
-            Priority = priority,
-            Language = language,
-        },
-    };
 }

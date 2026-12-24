@@ -1,42 +1,47 @@
+using System.Net;
 using OpenStream.Core.Models;
 
 namespace OpenStream.Core.Services;
 
 /// <summary>
-/// Asks every turned-on provider at once, keeps the answers that arrived, and names the ones
-/// that failed. The player never talks to a provider directly.
+/// Asks every turned-on provider at once and reports answers as they arrive, so one slow source
+/// never holds the film up. The player never talks to a provider directly.
 /// </summary>
-public sealed class StreamResolver
+public sealed class StreamResolver : IDisposable
 {
     private static readonly TimeSpan ProviderTimeout = TimeSpan.FromSeconds(25);
 
     private readonly ExtensionCatalog _catalog;
-    private readonly VidkingDirectApi _vidking;
+    private readonly SettingsStore _settings;
     private readonly HttpClient _http = new(new SocketsHttpHandler
     {
-        AutomaticDecompression = System.Net.DecompressionMethods.All,
+        AutomaticDecompression = DecompressionMethods.All,
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        ConnectTimeout = TimeSpan.FromSeconds(10),
     })
     {
-        Timeout = TimeSpan.FromSeconds(25),
+        Timeout = TimeSpan.FromSeconds(30),
     };
 
-    public StreamResolver(ExtensionCatalog catalog, VidkingDirectApi vidking)
+    public StreamResolver(ExtensionCatalog catalog, SettingsStore settings)
     {
         _catalog = catalog;
-        _vidking = vidking;
+        _settings = settings;
+        Probe = new StreamProbe(_http);
     }
 
+    public StreamProbe Probe { get; }
+
+    /// <param name="progress">Called with everything found so far each time a source answers.
+    /// It runs on the caller's context when there is one.</param>
     public async Task<StreamResolution> ResolveAsync(
         MediaIdentity identity,
-        IReadOnlyCollection<string> disabled,
-        CancellationToken cancellation)
+        CancellationToken cancellation,
+        Action<StreamResolution>? progress = null)
     {
-        var providers = _catalog.EnabledManifests(disabled)
+        var providers = _catalog.EnabledManifests(_settings.Current)
             .Select(CreateProvider)
-            .Where(provider => provider is not null)
-            .Select(provider => provider!)
-            .OrderBy(provider => provider.Priority)
+            .OfType<IStreamProvider>()
             .ToArray();
 
         if (providers.Length == 0)
@@ -47,56 +52,53 @@ public sealed class StreamResolver
             };
         }
 
-        var tasks = providers.Select(provider => ResolveProviderAsync(provider, identity, cancellation)).ToArray();
-        var results = await Task.WhenAll(tasks);
-
+        var pending = providers.Select(provider => ResolveProviderAsync(provider, identity, cancellation)).ToList();
         var sources = new List<StreamSource>();
         var failures = new List<StreamFailure>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var resolution = new StreamResolution();
 
-        foreach (var result in results)
+        while (pending.Count > 0)
         {
+            var finished = await Task.WhenAny(pending);
+            pending.Remove(finished);
+            var result = await finished;
+
             if (result.Error is not null)
             {
                 failures.Add(new StreamFailure(result.Provider.Id, result.Provider.DisplayName, result.Error));
-                continue;
             }
 
             foreach (var source in result.Sources)
             {
-                if (seen.Add(source.Url))
+                if (IsWebLink(source.Url) && seen.Add(source.Url))
                 {
                     sources.Add(source);
                 }
             }
+
+            resolution = new StreamResolution { Sources = sources.ToArray(), Failures = failures.ToArray() };
+            if (pending.Count > 0)
+            {
+                progress?.Invoke(resolution);
+            }
         }
 
-        return new StreamResolution
-        {
-            Sources = sources,
-            Failures = failures,
-        };
+        return resolution;
     }
 
-    private IStreamProvider? CreateProvider(ExtensionManifest manifest)
-    {
-        return manifest.Engine.Type.ToLowerInvariant() switch
+    /// <summary>A source is untrusted: only web links may reach the player, never a file path.</summary>
+    private static bool IsWebLink(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    private IStreamProvider? CreateProvider(ExtensionManifest manifest) =>
+        manifest.Engine.Type.ToLowerInvariant() switch
         {
-            "vidking-direct" => new VidkingDirectProvider(
-                _vidking,
-                new VidkingServerSpec(
-                    manifest.Id,
-                    manifest.Name,
-                    manifest.Engine.Endpoint,
-                    manifest.Engine.Priority,
-                    manifest.Engine.Language,
-                    manifest.Engine.QualityFilter)),
             "stremio" => new StremioProvider(_http, manifest),
             "anikoto" => new AnikotoProvider(_http, manifest),
-            "web-embed" => new WebEmbedProvider(_http, manifest),
             _ => null,
         };
-    }
 
     private static async Task<ProviderResult> ResolveProviderAsync(
         IStreamProvider provider,
@@ -108,15 +110,15 @@ public sealed class StreamResolver
         try
         {
             var sources = await provider.ResolveAsync(identity, timeout.Token);
-            return new ProviderResult(provider, sources.ToArray(), null);
+            return new ProviderResult(provider, sources, null);
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            return new ProviderResult(provider, [], $"{provider.DisplayName} timed out.");
+            throw;
         }
         catch (OperationCanceledException)
         {
-            throw;
+            return new ProviderResult(provider, [], $"{provider.DisplayName} timed out.");
         }
         catch (Exception error)
         {
@@ -126,8 +128,7 @@ public sealed class StreamResolver
         }
     }
 
-    private sealed record ProviderResult(
-        IStreamProvider Provider,
-        IReadOnlyList<StreamSource> Sources,
-        string? Error);
+    public void Dispose() => _http.Dispose();
+
+    private sealed record ProviderResult(IStreamProvider Provider, IReadOnlyList<StreamSource> Sources, string? Error);
 }

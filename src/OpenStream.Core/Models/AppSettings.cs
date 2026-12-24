@@ -46,6 +46,24 @@ public sealed class AppSettings
     /// <summary>Sources turned off in Settings. The catalog still lists them.</summary>
     public List<string> DisabledSources { get; set; } = [];
 
+    /// <summary>Optional sources the user turned on.</summary>
+    public List<string> EnabledSources { get; set; } = [];
+
+    /// <summary>Stremio add-ons added by address.</summary>
+    public List<CustomAddon> CustomAddons { get; set; } = [];
+
+    /// <summary>Show subtitles in the preferred language as soon as a film starts. They also
+    /// come on by themselves when the sound is in another language.</summary>
+    public bool SubtitlesOn { get; set; }
+
+    public double SubtitleScale { get; set; } = 1;
+
+    /// <summary>Show a Skip button over intros, recaps and credits.</summary>
+    public bool ShowSkipButton { get; set; } = true;
+
+    /// <summary>Decode on the graphics card. Off is for a driver that shows a broken picture.</summary>
+    public bool HardwareDecoding { get; set; } = true;
+
     public AppSettings Clone() => new()
     {
         Theme = Theme,
@@ -62,5 +80,13 @@ public sealed class AppSettings
         Muted = Muted,
         MetadataCacheHours = MetadataCacheHours,
         DisabledSources = [.. DisabledSources],
+        EnabledSources = [.. EnabledSources],
+        CustomAddons = [.. CustomAddons],
+        SubtitlesOn = SubtitlesOn,
+        SubtitleScale = SubtitleScale,
+        ShowSkipButton = ShowSkipButton,
+        HardwareDecoding = HardwareDecoding,
     };
 }
+
+public sealed record CustomAddon(string Id, string Name, string Url);

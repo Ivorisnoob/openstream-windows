@@ -66,6 +66,10 @@ internal sealed class TmdbDetailsDto : TmdbMediaDto
 
     public List<TmdbSeasonDto>? Seasons { get; set; }
 
+    public TmdbEpisodeDto? NextEpisodeToAir { get; set; }
+
+    public TmdbEpisodeDto? LastEpisodeToAir { get; set; }
+
     public TmdbCreditsDto? Credits { get; set; }
 
     public TmdbCreditsDto? AggregateCredits { get; set; }

@@ -32,6 +32,9 @@ public sealed class WatchProgress
 
     public bool Completed { get; set; }
 
+    /// <summary>Not started yet: the episode after one that was just finished.</summary>
+    public bool IsUpNext { get; set; }
+
     [JsonIgnore]
     public double Fraction => DurationSeconds > 0
         ? Math.Clamp(PositionSeconds / DurationSeconds, 0, 1)

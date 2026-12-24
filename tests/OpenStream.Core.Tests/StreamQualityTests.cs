@@ -33,9 +33,9 @@ public sealed class StreamQualityTests
             ],
         };
 
-        Assert.Equal(1080, resolution.Best(1080)!.Height);
-        Assert.Equal(720, resolution.Best(900)!.Height);
-        Assert.Equal(2160, resolution.Best(0)!.Height);
+        Assert.Equal(1080, resolution.Ranked(1080)[0].Height);
+        Assert.Equal(720, resolution.Ranked(900)[0].Height);
+        Assert.Equal(2160, resolution.Ranked(0)[0].Height);
     }
 
     [Fact]
@@ -46,22 +46,15 @@ public sealed class StreamQualityTests
             Sources = [Source(2160, "4K")],
         };
 
-        Assert.Equal(2160, resolution.Best(1080)!.Height);
+        Assert.Equal(2160, resolution.Ranked(1080)[0].Height);
     }
 
     [Fact]
-    public void BestPrefersAdaptiveWhenHeightsMatch()
+    public void RankedKeepsEverySourceAndPutsTallerThanTheCapLast()
     {
-        var resolution = new StreamResolution
-        {
-            Sources =
-            [
-                Source(1080, "1080p", isHls: false),
-                Source(1080, "1080p adaptive", isHls: true),
-            ],
-        };
+        var resolution = new StreamResolution { Sources = [Source(2160, "4K"), Source(720, "720p"), Source(1440, "1440p"), Source(1080, "1080p")] };
 
-        Assert.True(resolution.Best(1080)!.IsHls);
+        Assert.Equal([1080, 720, 1440, 2160], resolution.Ranked(1080).Select(source => source.Height));
     }
 
     private static StreamSource Source(int height, string label, bool isHls = false) => new()

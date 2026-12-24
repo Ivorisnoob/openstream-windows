@@ -94,12 +94,15 @@ public sealed class SettingsStore
             > 2160 => 2160,
             _ => settings.StreamQualityCap,
         };
-        settings.Volume = Math.Clamp(settings.Volume, 0, 100);
+        settings.Volume = Math.Clamp(settings.Volume, 0, 150);
         settings.MetadataCacheHours = Math.Clamp(settings.MetadataCacheHours, 0, 168);
         settings.DisabledSources ??= [];
+        settings.EnabledSources ??= [];
+        settings.CustomAddons ??= [];
+        settings.SubtitleScale = settings.SubtitleScale is >= 0.5 and <= 2.5 ? settings.SubtitleScale : 1;
         settings.StartPage = settings.StartPage switch
         {
-            "Home" or "Browse" or "Search" or "Watch Later" or "History" or "Downloads" or "Settings" => settings.StartPage,
+            "Home" or "Browse" or "Search" or "Watch Later" or "History" or "Calendar" or "Downloads" or "Settings" => settings.StartPage,
             _ => "Home",
         };
     }
