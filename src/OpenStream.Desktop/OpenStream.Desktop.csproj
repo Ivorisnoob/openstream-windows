@@ -7,7 +7,7 @@
     <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
     <RootNamespace>OpenStream</RootNamespace>
     <AssemblyName>OpenStream</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Copyright>Copyright (C) 2026 Ivor. GNU GPL v3.</Copyright>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
