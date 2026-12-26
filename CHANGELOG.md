@@ -2,6 +2,10 @@
 
 What changed in each release of OpenStream for Windows, newest first.
 
+## Unreleased
+
+- Fixed the app closing when you go full screen from the small window.
+
 ## 1.0.0 - 2026-12-24
 
 The first public release.

@@ -891,14 +891,15 @@ public sealed partial class WatchPage : Page
         }
         else
         {
-            _theaterBeforeFullScreen = _theater;
-            _fullScreen = true;
+            // The small window goes first: it leaves full screen when _fullScreen is set, so
+            // setting that before this made the two call each other until the app crashed.
             if (_small)
             {
                 OnSmallClick(this, new RoutedEventArgs());
-                _theaterBeforeFullScreen = _theater;
             }
 
+            _theaterBeforeFullScreen = _theater;
+            _fullScreen = true;
             shell.ToggleFullScreen();
             SetTheater(true);
             // A scrollbar over the film would give away the window frame.
