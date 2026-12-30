@@ -114,10 +114,12 @@ public sealed class AppDns
 
     private async Task<IReadOnlyList<IPAddress>> AskAsync(Settings settings, (DnsProvider Provider, string Host) key)
     {
+        var started = Environment.TickCount64;
         try
         {
             using var timeout = new CancellationTokenSource(Patience);
             var answer = await _ask(key.Provider, key.Host, timeout.Token).ConfigureAwait(false);
+            settings.AnsweredAt = Environment.TickCount64;
             if (_saved.Count >= Kept)
             {
                 foreach (var old in _saved.Where(pair => pair.Value.Until <= DateTimeOffset.UtcNow).ToArray())
@@ -139,8 +141,9 @@ public sealed class AppDns
         }
         catch (Exception error) when (IsNoAnswer(error))
         {
-            // A server that refuses one name still works for the others.
-            if (error is not InvalidDataException)
+            // A server that refuses one name, or can't find a dead site's own server, still works for
+            // the others. Pausing it would hand them to the network's DNS.
+            if (error is not (InvalidDataException or ArgumentException) && settings.AnsweredAt < started)
             {
                 settings.PausedUntil = (DateTimeOffset.UtcNow + Pause).Ticks;
             }
@@ -258,6 +261,7 @@ public sealed class AppDns
     private sealed class Settings(DnsProvider provider)
     {
         private long _pausedUntil;
+        private long _answeredAt = -1;
 
         public DnsProvider Provider { get; } = provider;
 
@@ -265,6 +269,12 @@ public sealed class AppDns
         {
             get => Interlocked.Read(ref _pausedUntil);
             set => Interlocked.Exchange(ref _pausedUntil, value);
+        }
+
+        public long AnsweredAt
+        {
+            get => Interlocked.Read(ref _answeredAt);
+            set => Interlocked.Exchange(ref _answeredAt, value);
         }
     }
 }

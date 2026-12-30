@@ -32,6 +32,35 @@ public sealed class TmdbClientTests
     }
 
     [Fact]
+    public async Task ASecondAddressThatDropsNowAndThenStillLoadsEverything()
+    {
+        var network = new HalfBlocked();
+        var tmdb = new TmdbClient(new SettingsStore(), network);
+
+        await Task.WhenAll(Enumerable.Range(100, 20).Select(id => tmdb.GetDetailsAsync(MediaKind.Movie, id)));
+    }
+
+    /// <summary>The first address is silent. The second one drops everything once.</summary>
+    private sealed class HalfBlocked : HttpMessageHandler
+    {
+        private readonly ConcurrentDictionary<string, bool> _dropped = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
+        {
+            if (request.RequestUri!.Host == "api.themoviedb.org")
+            {
+                await Task.Delay(100, cancellation);
+                throw new TaskCanceledException("The operation was canceled.", new TimeoutException());
+            }
+
+            await Task.Delay(5, cancellation);
+            return _dropped.TryAdd(request.RequestUri.AbsolutePath, true)
+                ? throw new HttpRequestException("reset")
+                : new HttpResponseMessage { Content = new StringContent("""{ "id": 1, "title": "Film" }""") };
+        }
+    }
+
+    [Fact]
     public async Task LeavingAPageIsNotAnError()
     {
         var tmdb = new TmdbClient(new SettingsStore(), new Silent());

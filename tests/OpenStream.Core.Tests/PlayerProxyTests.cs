@@ -50,8 +50,9 @@ public sealed class PlayerProxyTests : IDisposable
     public async Task ASiteNobodyKnowsIsAnErrorAndNotSilence()
     {
         using var http = Client();
-        using var response = await http.GetAsync("http://gone.example.com/film.m3u8");
-        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        // A closed connection, which the player rides out. An error page would make it skip ahead.
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => http.GetAsync("http://gone.example.com/film.m3u8").WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     [Theory]

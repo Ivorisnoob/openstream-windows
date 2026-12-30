@@ -112,6 +112,24 @@ public sealed class AppDnsTests
     }
 
     [Theory]
+    [InlineData("slow.example.com")] // Its own server is dead, so nobody finds it.
+    [InlineData("-a.example.com")] // Not a name that can be asked for.
+    public async Task OneBadNameDoesNotHandTheOthersToTheNetwork(string bad)
+    {
+        var slow = new TaskCompletionSource<DnsAnswer>();
+        var dns = Create(host => host.StartsWith("slow") ? slow.Task
+            : host.StartsWith('-') ? throw new ArgumentException()
+            : Found(host));
+
+        var waiting = dns.ResolveAsync(bad, default);
+        await dns.ResolveAsync("image.tmdb.org", default);
+        slow.TrySetException(new OperationCanceledException());
+
+        Assert.Equal([Poisoned], await waiting);
+        Assert.Equal([Real], await dns.ResolveAsync("api.themoviedb.org", default));
+    }
+
+    [Theory]
     [InlineData("localhost")]
     [InlineData("nas")]
     [InlineData("nas.local")]
@@ -167,8 +185,14 @@ public sealed class AppDnsTests
         var port = ((IPEndPoint)full.LocalEndpoint).Port;
         using var first = new TcpClient();
         using var second = new TcpClient();
-        await Task.WhenAll(first.ConnectAsync(IPAddress.Loopback, port), second.ConnectAsync(IPAddress.Loopback, port));
-        var silent = OperatingSystem.IsWindows() ? IPAddress.Parse("192.0.2.1") : IPAddress.Loopback;
+        var silent = IPAddress.Parse("192.0.2.1");
+        if (!OperatingSystem.IsWindows())
+        {
+            silent = IPAddress.Loopback;
+            await first.ConnectAsync(silent, port);
+            await second.ConnectAsync(silent, port);
+        }
+
         var dns = Create(_ => Task.FromResult(new DnsAnswer([silent], TimeSpan.FromMinutes(1))));
         using var http = new HttpClient(new SocketsHttpHandler
         {

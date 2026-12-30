@@ -543,10 +543,15 @@ public sealed class TmdbClient
         CancellationToken cancellation)
     {
         var busy = 0;
-        var silent = 0;
+        var silent = new HashSet<int>();
         for (var attempt = 1; ; attempt++)
         {
             var host = _host;
+            while (silent.Contains(host))
+            {
+                host = (host + 1) % Hosts.Length;
+            }
+
             using var request = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(requestUri) { Host = Hosts[host] }.Uri);
             if (key.StartsWith("eyJ", StringComparison.Ordinal))
             {
@@ -562,7 +567,7 @@ public sealed class TmdbClient
                                           (error is OperationCanceledException && !cancellation.IsCancellationRequested))
             {
                 Interlocked.CompareExchange(ref _host, (host + 1) % Hosts.Length, host);
-                if (error is OperationCanceledException && ++silent >= Hosts.Length)
+                if (error is OperationCanceledException && silent.Add(host) && silent.Count == Hosts.Length)
                 {
                     if (Interlocked.CompareExchange(ref _lost, new CancellationTokenSource(), lost) == lost)
                     {

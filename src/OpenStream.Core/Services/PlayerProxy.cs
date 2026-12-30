@@ -85,7 +85,8 @@ public sealed class PlayerProxy : IDisposable
             }
             catch (Exception error) when (error is SocketException or OperationCanceledException)
             {
-                await ReplyAsync(client, "502 Bad Gateway");
+                // Hanging up is what the player would see without a proxy, and it waits and tries again.
+                // After an error page it would give up on this part of the film and skip ahead.
                 return;
             }
 
