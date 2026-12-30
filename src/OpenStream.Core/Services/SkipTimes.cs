@@ -20,7 +20,10 @@ public sealed class SkipTimes : IDisposable
         "query($id:Int){Media(id:$id,type:ANIME){idMal episodes relations{edges{relationType node{id type format}}}}}";
 
     private readonly TmdbClient _tmdb;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(12) };
+    private readonly HttpClient _http = new(new SocketsHttpHandler { ConnectCallback = Network.ConnectAsync })
+    {
+        Timeout = TimeSpan.FromSeconds(12),
+    };
     private readonly ConcurrentDictionary<int, Entry> _entries = new();
 
     public SkipTimes(TmdbClient tmdb)

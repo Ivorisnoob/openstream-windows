@@ -18,6 +18,7 @@ public sealed class StreamResolver : IDisposable
         AutomaticDecompression = DecompressionMethods.All,
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         ConnectTimeout = TimeSpan.FromSeconds(10),
+        ConnectCallback = Network.ConnectAsync,
     })
     {
         Timeout = TimeSpan.FromSeconds(30),

@@ -2,6 +2,14 @@
 
 What changed in each release of OpenStream for Windows, newest first.
 
+## Unreleased
+
+- Titles, pictures and films load on networks that block them by DNS. OpenStream now asks AdGuard for addresses over an
+  encrypted connection, as on Android. Choose Cloudflare, Google or your network's own DNS in Settings, under
+  Connection.
+- The film catalog's second address is tried when the first one stays silent, not only when it refuses.
+- When the film catalog can't be reached, the app says so and what to try, instead of "The request was cancelled."
+
 ## 1.0.1 - 2026-12-26
 
 - Fixed the app closing when you go full screen from the small window.

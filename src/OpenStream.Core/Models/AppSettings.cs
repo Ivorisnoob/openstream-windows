@@ -74,6 +74,9 @@ public sealed class AppSettings
     /// <summary>Decode on the graphics card. Off is for a driver that shows a broken picture.</summary>
     public bool HardwareDecoding { get; set; } = true;
 
+    /// <summary>Who finds the address of each site.</summary>
+    public DnsProvider Dns { get; set; } = DnsProvider.AdGuard;
+
     public AppSettings Clone() => new()
     {
         Theme = Theme,
@@ -98,6 +101,7 @@ public sealed class AppSettings
         SubtitleScale = SubtitleScale,
         ShowSkipButton = ShowSkipButton,
         HardwareDecoding = HardwareDecoding,
+        Dns = Dns,
     };
 }
 

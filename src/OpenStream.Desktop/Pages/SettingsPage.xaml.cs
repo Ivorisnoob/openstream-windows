@@ -195,6 +195,8 @@ public sealed partial class SettingsPage : Page
         SelectByTag(AudioLanguageBox, settings.PreferredAudioLanguage);
         SelectByTag(AnimeAudioBox, settings.AnimeAudioLanguage);
 
+        SelectByTag(DnsBox, settings.Dns.ToString());
+
         AutoplaySwitch.IsOn = settings.AutoplayNext;
         SkipSwitch.IsOn = settings.ShowSkipButton;
         SubtitlesSwitch.IsOn = settings.SubtitlesOn;
@@ -361,6 +363,33 @@ public sealed partial class SettingsPage : Page
             App.Settings.Update(settings => settings.HardwareDecoding = HardwareSwitch.IsOn);
             App.Playback.SetHardwareDecoding(HardwareSwitch.IsOn);
         }
+    }
+
+    private async void OnDnsChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_loading || !Enum.TryParse<DnsProvider>(SelectedTag(DnsBox), out var provider))
+        {
+            return;
+        }
+
+        App.Settings.Update(settings => settings.Dns = provider);
+        if (provider == DnsProvider.System)
+        {
+            ShowNotice("Your network's DNS is used from now on.");
+            return;
+        }
+
+        var works = await Network.Dns.CheckAsync();
+        if (App.Settings.Current.Dns != provider)
+        {
+            return; // Changed again while this one was being tried.
+        }
+
+        ShowNotice(
+            works
+                ? $"{provider} is used from now on."
+                : $"{provider} can't be reached right now, so your network's DNS is used until it can.",
+            works ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
     }
 
     private async void OnBackupClick(object sender, RoutedEventArgs args)

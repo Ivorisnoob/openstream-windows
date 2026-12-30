@@ -45,6 +45,7 @@ public sealed class DownloadManager : IDisposable
         {
             AutomaticDecompression = DecompressionMethods.All,
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            ConnectCallback = Network.ConnectAsync,
         })
         {
             Timeout = Timeout.InfiniteTimeSpan,

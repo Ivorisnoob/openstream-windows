@@ -9,7 +9,11 @@ public static class AddonInstaller
     public static async Task<CustomAddon> ReadAsync(string address, CancellationToken cancellation = default)
     {
         var baseUrl = Normalize(address) ?? throw new InvalidOperationException("That is not a web address.");
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 2 * 1024 * 1024 };
+        using var http = new HttpClient(new SocketsHttpHandler { ConnectCallback = Network.ConnectAsync })
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+            MaxResponseContentBufferSize = 2 * 1024 * 1024,
+        };
         try
         {
             using var document = JsonDocument.Parse(await http.GetStringAsync(baseUrl + "/manifest.json", cancellation));

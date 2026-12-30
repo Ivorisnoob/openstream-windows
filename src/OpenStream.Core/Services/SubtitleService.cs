@@ -21,6 +21,7 @@ public sealed class SubtitleService : IDisposable
     {
         AutomaticDecompression = DecompressionMethods.All,
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        ConnectCallback = Network.ConnectAsync,
     })
     {
         Timeout = TimeSpan.FromSeconds(15),

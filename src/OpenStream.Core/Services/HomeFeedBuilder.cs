@@ -25,7 +25,7 @@ public sealed class HomeFeedBuilder(TmdbClient tmdb)
             tmdb.Refresh();
         }
 
-        var warnings = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var warnings = new System.Collections.Concurrent.ConcurrentBag<(string Row, Exception Error)>();
         var trendingTask = LoadRowAsync("Trending", () => tmdb.GetTrendingAsync(cancellation), warnings);
         var onAirTask = LoadRowAsync("New episodes", () => tmdb.GetCatalogAsync(CatalogKind.OnTheAir, cancellation), warnings);
         var catalogTasks = CatalogRows
@@ -107,14 +107,22 @@ public sealed class HomeFeedBuilder(TmdbClient tmdb)
 
         if (hero.Length == 0 && shelves.Count == 0)
         {
-            throw new TmdbException(warnings.FirstOrDefault() ?? "Home could not be loaded.", null);
+            throw warnings.Select(warning => warning.Error).FirstOrDefault() switch
+            {
+                TmdbException error => error,
+                { } error => new TmdbException(TmdbException.Describe(error), null, error),
+                null => new TmdbException("Home could not be loaded."),
+            };
         }
 
         return new HomeFeed
         {
             Hero = hero,
             Shelves = shelves,
-            Warnings = warnings.Distinct(StringComparer.Ordinal).ToArray(),
+            Warnings = warnings
+                .Select(warning => $"{warning.Row}: {TmdbException.Describe(warning.Error)}")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray(),
             LoadedAt = DateTimeOffset.UtcNow,
         };
     }
@@ -122,7 +130,7 @@ public sealed class HomeFeedBuilder(TmdbClient tmdb)
     private static async Task<IReadOnlyList<MediaItem>> LoadRowAsync(
         string label,
         Func<Task<IReadOnlyList<MediaItem>>> load,
-        System.Collections.Concurrent.ConcurrentBag<string> warnings)
+        System.Collections.Concurrent.ConcurrentBag<(string Row, Exception Error)> warnings)
     {
         try
         {
@@ -135,7 +143,7 @@ public sealed class HomeFeedBuilder(TmdbClient tmdb)
         catch (Exception error)
         {
             // One row failing is a note, not a broken Home.
-            warnings.Add($"{label}: {TmdbException.Describe(error)}");
+            warnings.Add((label, error));
             return [];
         }
     }

@@ -28,6 +28,36 @@ internal sealed class MediaKeys
         }
     }
 
+    /// <summary>Hands Windows the picture itself. Given its address, Windows would fetch it with the
+    /// network's DNS, which may not find it.</summary>
+    private async void ShowArt(string key, string art)
+    {
+        try
+        {
+            if (await App.Images.GetAsync(art) is not { } path)
+            {
+                return;
+            }
+
+            var picture = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(picture.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(await File.ReadAllBytesAsync(path));
+                await writer.StoreAsync();
+            }
+
+            if (_shown == key)
+            {
+                _controls!.DisplayUpdater.Thumbnail = RandomAccessStreamReference.CreateFromStream(picture);
+                _controls.DisplayUpdater.Update();
+            }
+        }
+        catch (Exception)
+        {
+            // The title is there without it.
+        }
+    }
+
     public void Update(PlaybackRequest? request, string? art, bool playing, double position, double duration)
     {
         if (_controls is null)
@@ -56,12 +86,11 @@ internal sealed class MediaKeys
                 display.Type = MediaPlaybackType.Video;
                 display.VideoProperties.Title = request.Title;
                 display.VideoProperties.Subtitle = request.EpisodeLine;
+                display.Update();
                 if (art is not null)
                 {
-                    display.Thumbnail = RandomAccessStreamReference.CreateFromUri(new Uri(art));
+                    ShowArt(request.Key, art);
                 }
-
-                display.Update();
             }
 
             if (duration > 0)

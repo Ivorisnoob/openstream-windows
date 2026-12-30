@@ -8,7 +8,11 @@ public sealed class ImageCache : IDisposable
     private readonly DiskCache _disk = new(DataPaths.ImageCacheFolder);
     private readonly ConcurrentDictionary<string, Task<string?>> _running = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _gate = new(12);
-    private readonly HttpClient _http = new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
+    private readonly HttpClient _http = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        ConnectCallback = Network.ConnectAsync,
+    })
     {
         Timeout = TimeSpan.FromSeconds(20),
     };
