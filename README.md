@@ -39,6 +39,8 @@ The release is not code-signed, so SmartScreen may warn: choose **More info**, t
 - **Subtitles** from the film, from OpenSubtitles or from a file.
 - **Skip intro and credits**, next episode and a sleep timer.
 - **Quiet by design**: links are found and checked before you press play, and a dead one is replaced where you were.
+- **Private DNS** built in and on from the start, for networks that block titles and pictures. Change it in
+  **Settings > Connection**.
 - **Made for Windows**: a small window that stays on top, media keys, taskbar progress, drag and drop, and "Open with"
   for video files.
 

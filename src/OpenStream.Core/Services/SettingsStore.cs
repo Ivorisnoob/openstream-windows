@@ -102,6 +102,7 @@ public sealed class SettingsStore
         settings.EnabledSources ??= [];
         settings.CustomAddons ??= [];
         settings.SubtitleScale = settings.SubtitleScale is >= 0.5 and <= 2.5 ? settings.SubtitleScale : 1;
+        settings.Dns = Enum.IsDefined(settings.Dns) ? settings.Dns : DnsProvider.AdGuard;
         settings.StartPage = settings.StartPage switch
         {
             "Home" or "Browse" or "Search" or "Watch Later" or "History" or "Calendar" or "Downloads" or "Settings" => settings.StartPage,

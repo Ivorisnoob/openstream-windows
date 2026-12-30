@@ -49,6 +49,12 @@
                         <TextBlock Text="Storage" />
                     </StackPanel>
                 </ListViewItem>
+                <ListViewItem Tag="connection" Padding="12,10" Margin="0,1">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE774;" FontSize="15" />
+                        <TextBlock Text="Connection" />
+                    </StackPanel>
+                </ListViewItem>
                 <ListViewItem Tag="advanced" Padding="12,10" Margin="0,1">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE9E9;" FontSize="15" />
@@ -450,6 +456,31 @@
                                     </MenuFlyout>
                                 </DropDownButton.Flyout>
                             </DropDownButton>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Connection -->
+            <StackPanel x:Name="SectionConnection" Tag="section" Spacing="8" Margin="0,0,0,16">
+                <TextBlock Text="Connection" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <Border Style="{StaticResource SettingsCard}" Tag="connection network internet dns adguard cloudflare google blocked provider isp loading pictures titles">
+                    <StackPanel>
+                        <Grid Style="{StaticResource SettingsRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="DNS" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="Pictures or titles not loading? Some internet providers block them, and a private DNS usually gets past that. If it can't be reached, your network's own is used." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="620" />
+                            </StackPanel>
+                            <ComboBox x:Name="DnsBox" Grid.Column="1" MinWidth="220" VerticalAlignment="Center" SelectionChanged="OnDnsChanged" AutomationProperties.Name="DNS">
+                                <ComboBoxItem Content="AdGuard (recommended)" Tag="AdGuard" />
+                                <ComboBoxItem Content="Cloudflare" Tag="Cloudflare" />
+                                <ComboBoxItem Content="Google" Tag="Google" />
+                                <ComboBoxItem Content="Your network's DNS" Tag="System" />
+                            </ComboBox>
                         </Grid>
                     </StackPanel>
                 </Border>

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Text.Json;
 using OpenStream.Core.Models;
 
@@ -46,10 +47,20 @@ public sealed class TmdbException : Exception
 
     public HttpStatusCode? Status { get; }
 
+    /// <summary>For when no connection to TMDB could be made. With the network up, the usual
+    /// cause is an internet provider that blocks it.</summary>
+    public static TmdbException Unreachable(Exception? inner = null) => new(
+        NetworkInterface.GetIsNetworkAvailable()
+            ? "OpenStream can't reach the film catalog, themoviedb.org. Your internet provider may be blocking it. " +
+              "Try another DNS in Settings, under Connection. If that doesn't help, a VPN may."
+            : "Check your internet connection, then try again.",
+        null,
+        inner);
+
     public static string Describe(Exception error) => error switch
     {
         TmdbException tmdb => tmdb.Message,
-        OperationCanceledException => "The request was cancelled.",
+        OperationCanceledException => "It took too long to answer. Try again in a moment.",
         HttpRequestException => "Check your internet connection, then try again.",
         _ => "Something went wrong. Try again in a moment.",
     };
@@ -71,15 +82,17 @@ public sealed class TmdbClient
     private static readonly string[] Hosts = ["api.themoviedb.org", "api.tmdb.org"];
 
     private int _host;
+    private CancellationTokenSource _lost = new();
     private readonly DiskCache _disk = new(DataPaths.MetadataCacheFolder);
     private readonly ConcurrentDictionary<string, bool> _refreshing = new(StringComparer.Ordinal);
     private DateTimeOffset _refreshedAt = DateTimeOffset.MinValue;
     private string _apiKey = "";
 
-    public TmdbClient(SettingsStore settings)
+    /// <param name="handler">Stands in for the network in tests.</param>
+    public TmdbClient(SettingsStore settings, HttpMessageHandler? handler = null)
     {
         _settings = settings;
-        _http = new HttpClient(new SocketsHttpHandler
+        _http = new HttpClient(handler ?? new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
             // One good connection carries every request, so it is worth keeping.
@@ -87,6 +100,7 @@ public sealed class TmdbClient
             PooledConnectionIdleTimeout = TimeSpan.FromMinutes(20),
             KeepAlivePingDelay = TimeSpan.FromSeconds(30),
             ConnectTimeout = TimeSpan.FromSeconds(8),
+            ConnectCallback = Network.ConnectAsync,
         })
         {
             BaseAddress = new Uri(BaseUrl),
@@ -377,9 +391,12 @@ public sealed class TmdbClient
                 return fallback.Value;
             }
 
-            throw error is TmdbException
-                ? error
-                : new TmdbException(TmdbException.Describe(error), null, error);
+            throw error switch
+            {
+                TmdbException => error,
+                HttpRequestException or OperationCanceledException => TmdbException.Unreachable(error),
+                _ => new TmdbException(TmdbException.Describe(error), null, error),
+            };
         }
     }
 
@@ -459,6 +476,27 @@ public sealed class TmdbClient
         Dictionary<string, string> parameters,
         CancellationToken cancellation)
     {
+        // Requests share a connection, and .NET lets each of them wait for its own turn at finding
+        // out that there is none. Once one knows, all that were under way stop, or a blocked Home
+        // would stay empty for a minute.
+        var lost = Volatile.Read(ref _lost);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lost.Token);
+        try
+        {
+            return await FetchAsync(path, parameters, lost, either.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (lost.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            throw TmdbException.Unreachable(error);
+        }
+    }
+
+    private async Task<string> FetchAsync(
+        string path,
+        Dictionary<string, string> parameters,
+        CancellationTokenSource lost,
+        CancellationToken cancellation)
+    {
         var key = string.IsNullOrWhiteSpace(_apiKey) ? DemoKey : _apiKey;
         var query = new Dictionary<string, string>(parameters);
         if (!key.StartsWith("eyJ", StringComparison.Ordinal))
@@ -471,7 +509,7 @@ public sealed class TmdbClient
         await _gate.WaitAsync(cancellation);
         try
         {
-            response = await SendWithRetryAsync(requestUri, key, cancellation);
+            response = await SendWithRetryAsync(requestUri, key, lost, cancellation);
             if (!response.IsSuccessStatusCode)
             {
                 var body = await response.Content.ReadAsStringAsync(cancellation);
@@ -496,16 +534,24 @@ public sealed class TmdbClient
 
     /// <summary>Some networks reset about half of the connections to TMDB's usual address, so a
     /// dropped connection is tried again at once at its other official one, and whichever
-    /// answers is kept.</summary>
+    /// answers is kept. A blocked address often stays silent instead, which takes long to notice,
+    /// so each address gets only one chance to do that.</summary>
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         Uri requestUri,
         string key,
+        CancellationTokenSource lost,
         CancellationToken cancellation)
     {
         var busy = 0;
+        var silent = new HashSet<int>();
         for (var attempt = 1; ; attempt++)
         {
             var host = _host;
+            while (silent.Contains(host))
+            {
+                host = (host + 1) % Hosts.Length;
+            }
+
             using var request = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(requestUri) { Host = Hosts[host] }.Uri);
             if (key.StartsWith("eyJ", StringComparison.Ordinal))
             {
@@ -517,9 +563,25 @@ public sealed class TmdbClient
             {
                 response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation);
             }
-            catch (HttpRequestException) when (attempt < 6)
+            catch (Exception error) when (error is HttpRequestException ||
+                                          (error is OperationCanceledException && !cancellation.IsCancellationRequested))
             {
                 Interlocked.CompareExchange(ref _host, (host + 1) % Hosts.Length, host);
+                if (error is OperationCanceledException && silent.Add(host) && silent.Count == Hosts.Length)
+                {
+                    if (Interlocked.CompareExchange(ref _lost, new CancellationTokenSource(), lost) == lost)
+                    {
+                        await lost.CancelAsync();
+                    }
+
+                    throw;
+                }
+
+                if (attempt >= 6)
+                {
+                    throw;
+                }
+
                 await Task.Delay(attempt < 4 ? 50 : 1000, cancellation);
                 continue;
             }

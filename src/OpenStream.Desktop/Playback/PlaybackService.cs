@@ -25,6 +25,7 @@ public sealed class PlaybackService : IDisposable
     private readonly SubtitleService _subtitleService = new();
     private readonly SkipTimes _skipTimes;
     private readonly RemoteFiles _files = new();
+    private readonly PlayerProxy _proxy = new(Network.Dns);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RemoteFile> _served = new();
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _ticker;
@@ -421,6 +422,10 @@ public sealed class PlaybackService : IDisposable
         var settings = _settings.Current;
         _player.Command("change-list", "http-header-fields", "clr", "");
         _player.Set("user-agent", source.Headers.GetValueOrDefault("User-Agent", "Mozilla/5.0"));
+        // Set for each film, so a change of DNS counts from the next one on. A proxy that the PC is
+        // set up with finds the addresses itself, and the player already knows about it.
+        var direct = settings.Dns == DnsProvider.System || Environment.GetEnvironmentVariable("http_proxy") is not null;
+        _player.Set("http-proxy", direct ? "" : _proxy.Address);
         _player.Set("referrer", source.Headers.GetValueOrDefault("Referer", ""));
         foreach (var (name, value) in source.Headers)
         {
@@ -1521,6 +1526,7 @@ public sealed class PlaybackService : IDisposable
         _subtitleService.Dispose();
         _skipTimes.Dispose();
         _files.Dispose();
+        _proxy.Dispose();
         SubtitleService.ClearTemporaryFiles();
     }
 

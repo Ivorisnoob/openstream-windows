@@ -28,6 +28,8 @@ public partial class App : Application
 
         DataPaths.EnsureCreated();
         Settings = new SettingsStore();
+        Network.Dns.Provider = Settings.Current.Dns;
+        Settings.Changed += settings => Network.Dns.Provider = settings.Dns;
         Library = new LibraryStore();
         Tmdb = new TmdbClient(Settings);
         (ApiKey, ApiKeySource) = ResolveApiKey();
